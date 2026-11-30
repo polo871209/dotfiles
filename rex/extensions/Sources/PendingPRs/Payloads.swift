@@ -54,7 +54,11 @@ struct OrganizationRepos: Decodable {
 }
 
 struct OpenNode: Decodable {
-    struct Repository: Decodable { let name: String }
+    struct Repository: Decodable {
+        let name: String
+        let nameWithOwner: String
+    }
+    struct HeadRepository: Decodable { let nameWithOwner: String }
     struct Reviewer: Decodable {
         let login: String?
         let name: String?
@@ -74,6 +78,9 @@ struct OpenNode: Decodable {
     let isDraft: Bool
     let updatedAt: Date
     let repository: Repository
+    let baseRefName: String
+    let headRefName: String
+    let headRepository: HeadRepository?
     let mergeable: String
     let mergeStateStatus: String
     let reviewDecision: String?

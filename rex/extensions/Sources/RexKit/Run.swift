@@ -9,7 +9,11 @@ public func run(_ command: [String], path: String) throws -> Data {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     process.arguments = command
-    process.environment = ProcessInfo.processInfo.environment.merging(["PATH": path]) { $1 }
+    var environment = ProcessInfo.processInfo.environment
+    environment["PATH"] = path
+    // A Rex app opened from a pane inherits its REX_BLOCK, and rex targets that block even after the pane closes.
+    environment["REX_BLOCK"] = nil
+    process.environment = environment
     let output = Pipe()
     let errors = Pipe()
     process.standardOutput = output

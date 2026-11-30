@@ -24,14 +24,39 @@ struct GitHub: Sendable {
             try await Task.sleep(for: .seconds(2))
             nodes = try await openNodes()
         }
-        return nodes.map(\.pullRequest)
+        return stacks(nodes)
+    }
+
+    /// Nests each PR under the open PR whose head branch is its base branch.
+    private func stacks(_ nodes: [OpenNode]) -> [PullRequest] {
+        let byHead = Dictionary(nodes.map { ($0.headKey, $0) }) { first, _ in first }
+        let parent = nodes.reduce(into: [URL: URL]()) { parents, node in
+            if let base = byHead[node.baseKey], base.url != node.url {
+                parents[node.url] = base.url
+            }
+        }
+        let children = Dictionary(grouping: nodes.filter { parent[$0.url] != nil }) {
+            parent[$0.url]!
+        }
+        var placed = Set<URL>()
+        func build(_ node: OpenNode) -> PullRequest {
+            placed.insert(node.url)
+            var pullRequest = node.pullRequest
+            pullRequest.stacked = (children[node.url] ?? []).compactMap {
+                placed.contains($0.url) ? nil : build($0)
+            }
+            return pullRequest
+        }
+        let rootsThenCycles = nodes.filter { parent[$0.url] == nil } + nodes
+        return rootsThenCycles.compactMap { placed.contains($0.url) ? nil : build($0) }
     }
 
     private func openNodes() async throws -> [OpenNode] {
         try await search(
             "is:pr is:open author:@me archived:false sort:updated-desc",
             fields: """
-                number title url isDraft updatedAt repository{name}
+                number title url isDraft updatedAt repository{name nameWithOwner}
+                baseRefName headRefName headRepository{nameWithOwner}
                 mergeable mergeStateStatus reviewDecision
                 reviewRequests(first:20){nodes{requestedReviewer{
                   ... on User{login} ... on Team{name}}}}

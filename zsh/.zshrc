@@ -83,7 +83,7 @@ function cafe {
     $garden
     return
   fi
-  local zoomed=$(rex session inspect "$REX_SESSION" --json | jq -r --arg block "$REX_BLOCK" \
+  local zoomed=$(rex session inspect "$REX_BLOCK" --json | jq -r --arg block "$REX_BLOCK" \
     '.windows[] | select(any(.layers[].blocks[]; .block_id == $block)) | .zoomed_block_id // empty')
   rex zoom --on
   {

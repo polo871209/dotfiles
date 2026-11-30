@@ -17,7 +17,18 @@ struct PullRequest: Identifiable, Sendable {
     let updated: Date
     let reason: String
     let details: [String]
+    /// The open PRs whose base branch is this PR's head branch.
+    var stacked: [PullRequest] = []
     var id: URL { url }
+
+    /// The PRs stacked on this one, depth first. A PR based directly on this one has depth 1.
+    var descendants: [(pullRequest: PullRequest, depth: Int)] {
+        stacked.flatMap { child in
+            [(child, 1)] + child.descendants.map { ($0.pullRequest, $0.depth + 1) }
+        }
+    }
+
+    var stack: [PullRequest] { [self] + descendants.map(\.pullRequest) }
 }
 
 struct StrayBranch: Identifiable, Sendable {

@@ -43,7 +43,8 @@ enum Item: Identifiable {
 
     var changed: Date {
         switch self {
-        case .pullRequest(let pullRequest): pullRequest.updated
+        case .pullRequest(let pullRequest):
+            pullRequest.stack.map(\.updated).max() ?? pullRequest.updated
         case .stray(let branch): branch.committed
         }
     }
@@ -51,7 +52,8 @@ enum Item: Identifiable {
     var searchText: String {
         switch self {
         case .pullRequest(let pullRequest):
-            "\(pullRequest.title) \(pullRequest.repo) #\(pullRequest.number) \(pullRequest.reason)"
+            pullRequest.stack.map { "\($0.title) \($0.repo) #\($0.number) \($0.reason)" }
+                .joined(separator: " ")
         case .stray(let branch): "\(branch.name) \(branch.repo)"
         }
     }
@@ -72,22 +74,24 @@ struct ItemSection: Identifiable {
     let items: [Item]
 }
 
-/// A line of the list: a section title, which folds its section, or an item.
+/// A line of the list: a section title, which folds its section, an item, or a PR stacked on an item.
 enum Row: Identifiable {
     case title(ItemSection, collapsed: Bool)
     case item(Item, section: String)
+    case stacked(PullRequest, depth: Int, root: PullRequest, section: String)
 
     var id: String {
         switch self {
         case .title(let section, _): "section:\(section.id)"
         case .item(let item, _): item.id
+        case .stacked(let pullRequest, _, _, _): pullRequest.url.absoluteString
         }
     }
 
     var sectionID: String {
         switch self {
         case .title(let section, _): section.id
-        case .item(_, let section): section
+        case .item(_, let section), .stacked(_, _, _, let section): section
         }
     }
 }
@@ -117,6 +121,8 @@ final class PendingModel {
     private(set) var collapsed = savedCollapsed() {
         didSet { UserDefaults.standard.set(collapsed.sorted(), forKey: collapsedKey) }
     }
+
+    private(set) var expandedStacks: Set<URL> = []
 
     var isFiltering: Bool { query.contains { !$0.isWhitespace } }
 
@@ -167,9 +173,23 @@ final class PendingModel {
     var rows: [Row] {
         sections.flatMap { section in
             let folded = collapsed.contains(section.id) && !isFiltering
-            let items = folded ? [] : section.items.map { Row.item($0, section: section.id) }
+            let items = folded ? [] : section.items.flatMap { rows(of: $0, section: section.id) }
             return [Row.title(section, collapsed: folded)] + items
         }
+    }
+
+    private func rows(of item: Item, section: String) -> [Row] {
+        let row = Row.item(item, section: section)
+        guard case .pullRequest(let root) = item, showsStack(root) else { return [row] }
+        return [row]
+            + root.descendants.map {
+                Row.stacked($0.pullRequest, depth: $0.depth, root: root, section: section)
+            }
+    }
+
+    /// A filter shows every stack open, so that the PR that matched is visible.
+    func showsStack(_ root: PullRequest) -> Bool {
+        isFiltering || expandedStacks.contains(root.url)
     }
 
     var selectedRow: Row? {
@@ -215,14 +235,29 @@ final class PendingModel {
     func activate(_ row: Row? = nil) {
         switch row ?? selectedRow {
         case .title(let section, _): toggle(section.id)
-        case .item(let item, _): open(item)
+        case .item(let item, _): open(item.url)
+        case .stacked(let pullRequest, _, _, _): open(pullRequest.url)
         case nil: break
         }
     }
 
-    func open(_ item: Item) {
-        NSWorkspace.shared.open(item.url)
+    private func open(_ url: URL) {
+        NSWorkspace.shared.open(url)
         onDone()
+    }
+
+    func toggleStack(_ root: PullRequest) {
+        if expandedStacks.contains(root.url) { collapseStack(root) } else { expandStack(root) }
+    }
+
+    /// Moves the selection to the stack's first PR, because the selected PR is no longer listed.
+    private func collapseStack(_ root: PullRequest) {
+        expandedStacks.remove(root.url)
+        selection = rows.firstIndex { $0.id == root.url.absoluteString } ?? selection
+    }
+
+    private func expandStack(_ root: PullRequest) {
+        keepingSelection { expandedStacks.insert(root.url) }
     }
 
     func toggle(_ sectionID: String) {
@@ -230,11 +265,23 @@ final class PendingModel {
     }
 
     func collapseSelected() {
-        if let section = selectedRow?.sectionID { collapse(section) }
+        switch selectedRow {
+        case .stacked(_, _, let root, _): collapseStack(root)
+        case .item(.pullRequest(let root), _) where expandedStacks.contains(root.url):
+            collapseStack(root)
+        case let row?: collapse(row.sectionID)
+        case nil: break
+        }
     }
 
     func expandSelected() {
-        if let section = selectedRow?.sectionID { expand(section) }
+        switch selectedRow {
+        case .item(.pullRequest(let root), _)
+        where !root.stacked.isEmpty && !expandedStacks.contains(root.url):
+            expandStack(root)
+        case let row?: expand(row.sectionID)
+        case nil: break
+        }
     }
 
     /// Moves the selection to the section title, because the selected item is no longer listed.

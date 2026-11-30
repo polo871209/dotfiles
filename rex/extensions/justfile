@@ -47,7 +47,8 @@ patch: vendor
     osascript -e 'tell application id "com.superlogical.rex" to quit'
     for _ in $(seq 50); do pgrep -xq Rex || break; sleep 0.2; done
     pgrep -xq Rex && { echo "Rex did not quit. Quit it (⌘Q) and open it again." >&2; exit 1; }
-    open "{{ app }}"
+    # open passes this shell's environment to the app, so Rex would keep this pane's REX_BLOCK after the pane closes.
+    env -i /usr/bin/open "{{ app }}"
 
 # Stop the launch agent and put the official Rex back
 unpatch:

@@ -84,7 +84,13 @@ struct PendingView: View {
                 selected: selected, theme: theme)
         case .item(.pullRequest(let pullRequest), _):
             PullRequestRow(
-                pullRequest: pullRequest, theme: theme, selected: selected, showsRepo: showsRepo)
+                pullRequest: pullRequest, theme: theme, selected: selected, showsRepo: showsRepo,
+                stackOpen: model.showsStack(pullRequest)
+            ) { model.toggleStack(pullRequest) }
+        case .stacked(let pullRequest, let depth, _, _):
+            PullRequestRow(
+                pullRequest: pullRequest, theme: theme, selected: selected, showsRepo: false,
+                depth: depth)
         case .item(.stray(let branch), _):
             StrayRow(branch: branch, theme: theme, selected: selected, showsRepo: showsRepo)
         }
@@ -184,19 +190,36 @@ private struct PullRequestRow: View {
     let theme: Theme
     let selected: Bool
     let showsRepo: Bool
+    var depth = 0
+    var stackOpen = false
+    var toggleStack: () -> Void = {}
 
     var body: some View {
         let color = pullRequest.stage.color(theme)
         HStack(alignment: .firstTextBaseline, spacing: 10) {
+            disclosure
+            if depth > 0 {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9))
+                    .foregroundStyle(theme.muted)
+                    .padding(.leading, CGFloat(depth - 1) * 17)
+            }
             Circle().fill(color).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) {
                 $0[.bottom] - 1
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(pullRequest.title).foregroundStyle(theme.foreground)
-                Text(
-                    showsRepo
-                        ? "\(pullRequest.repo) #\(pullRequest.number)" : "#\(pullRequest.number)"
-                )
+                HStack(spacing: 8) {
+                    Text(
+                        showsRepo
+                            ? "\(pullRequest.repo) #\(pullRequest.number)"
+                            : "#\(pullRequest.number)")
+                    if isStackRoot {
+                        Label(
+                            "+\(pullRequest.descendants.count) stacked", systemImage: "square.stack"
+                        )
+                    }
+                }
                 .font(.system(size: 11))
                 .foregroundStyle(theme.muted)
                 if selected, !pullRequest.details.isEmpty {
@@ -216,6 +239,33 @@ private struct PullRequestRow: View {
         .padding(.vertical, 6)
         .background(selected ? theme.selection : .clear, in: .rect(cornerRadius: 7))
     }
+
+    private var isStackRoot: Bool { depth == 0 && !pullRequest.stacked.isEmpty }
+
+    @ViewBuilder
+    private var disclosure: some View {
+        if isStackRoot {
+            DisclosureSlot(open: stackOpen, theme: theme)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: toggleStack)
+        } else {
+            DisclosureSlot(open: nil, theme: theme)
+        }
+    }
+}
+
+/// Every row has this chevron column, so rows stay aligned. `open` is nil on a row that does not fold.
+private struct DisclosureSlot: View {
+    let open: Bool?
+    let theme: Theme
+
+    var body: some View {
+        Image(systemName: open == true ? "chevron.down" : "chevron.right")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(theme.muted)
+            .opacity(open == nil ? 0 : 1)
+            .frame(width: 10)
+    }
 }
 
 private struct StrayRow: View {
@@ -226,6 +276,7 @@ private struct StrayRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
+            DisclosureSlot(open: nil, theme: theme)
             Image(systemName: "arrow.triangle.branch")
                 .font(.system(size: 9))
                 .foregroundStyle(theme.muted)

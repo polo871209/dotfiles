@@ -3,6 +3,7 @@
 typeset -U path
 # A mise shim call costs about 35 ms with our toolset, so shell hooks and startup calls use the global install link: https://mise.jdx.dev/ide-integration.html#global-version-link
 path=(
+  $ZDOTDIR/scripts
   ~/.local/share/mise/installs/atuin/global/atuin-*(N/)
   ~/.local/share/mise/installs/{carapace,zoxide}/global(N-/)
   ~/.local/share/mise/installs/gh/global/*/bin(N/)

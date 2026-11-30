@@ -2,13 +2,57 @@ import { existsSync, rmSync } from "node:fs";
 import { basename } from "node:path";
 import type { UserMessage } from "@earendil-works/pi-ai";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type, type Static, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { run } from "./shared/exec";
 import { forkName } from "./shared/fork-name";
 
 const userText = (content: UserMessage["content"]): string =>
-  typeof content === "string"
-    ? content
-    : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+  Array.isArray(content)
+    ? content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("")
+    : content;
+
+function parseJson<T extends TSchema>(schema: T, text: string): Static<T> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+
+    return Value.Check(schema, value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function showWindow(
+  block: string,
+  windowId: string,
+  cwd: string,
+): Promise<string | undefined> {
+  const ls = await run("rex", ["window", "ls", "-s", block, "--json"], undefined, cwd, 15_000);
+
+  if (ls.code !== 0) return (ls.stderr || ls.stdout).trim();
+
+  const session = parseJson(Type.Object({ session_id: Type.String() }), ls.stdout);
+
+  if (!session) return `rex window ls returned no session ID: ${ls.stdout.trim()}`;
+
+  // Rex.app ignores the server's active window, so only an app action switches its visible tab: https://discord.com/channels/1546797889009881158/1559289044439932949
+  const select = await run(
+    "rex",
+    [
+      "do",
+      "-s",
+      block,
+      "session.select",
+      `session_id=${session.session_id}`,
+      `window_id=${windowId}`,
+    ],
+    undefined,
+    cwd,
+    15_000,
+  );
+
+  return select.code === 0 ? undefined : (select.stderr || select.stdout).trim();
+}
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (_event, ctx) => {
@@ -20,11 +64,11 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_before_fork", async (event, ctx) => {
-    const { REX_SESSION } = process.env;
+    const { REX_BLOCK } = process.env;
     const source = ctx.sessionManager.getSessionFile();
     const selected = ctx.sessionManager.getEntry(event.entryId);
 
-    if (!REX_SESSION || !source || !existsSync(source) || !selected) return;
+    if (!REX_BLOCK || !source || !existsSync(source) || !selected) return;
 
     const draft =
       event.position === "before" && selected.type === "message" && selected.message.role === "user"
@@ -53,7 +97,7 @@ export default function (pi: ExtensionAPI) {
         "window",
         "new",
         "-s",
-        REX_SESSION,
+        REX_BLOCK,
         "-c",
         ctx.cwd,
         "--json",
@@ -78,11 +122,9 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    let window_id: string;
+    const created = parseJson(Type.Object({ window_id: Type.String() }), r.stdout);
 
-    try {
-      ({ window_id } = JSON.parse(r.stdout) as { window_id: string });
-    } catch {
+    if (!created) {
       ctx.ui.notify(
         "Fork window opened, but Rex returned no window ID, so it was not selected.",
         "warning",
@@ -91,27 +133,10 @@ export default function (pi: ExtensionAPI) {
       return { cancel: true };
     }
 
-    // Rex.app ignores the server's active window, so only an app action switches its visible tab: https://discord.com/channels/1546797889009881158/1559289044439932949
-    const select = await run(
-      "rex",
-      [
-        "do",
-        "-s",
-        REX_SESSION,
-        "session.select",
-        `session_id=${REX_SESSION}`,
-        `window_id=${window_id}`,
-      ],
-      undefined,
-      ctx.cwd,
-      15_000,
-    );
+    const showError = await showWindow(REX_BLOCK, created.window_id, ctx.cwd);
 
-    if (select.code !== 0)
-      ctx.ui.notify(
-        `Fork window opened, but Rex could not switch to it: ${(select.stderr || select.stdout).trim()}`,
-        "warning",
-      );
+    if (showError)
+      ctx.ui.notify(`Fork window opened, but Rex could not switch to it: ${showError}`, "warning");
 
     return { cancel: true };
   });

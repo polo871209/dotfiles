@@ -1,0 +1,14 @@
+#!/bin/bash
+# Rex resumes pi from a shell without job control, so pi joins that shell's process group and Rex credits pi's tab title to the shell.
+# https://discord.com/channels/1546797889009881158/1576579027198812371
+for pi in $(type -aP pi); do
+  [[ $pi != "$0" ]] && break
+done
+[[ $pi == "$0" ]] && { echo "pi: no pi on PATH besides $0" >&2; exit 127; }
+
+if [[ -t 0 ]] && read -r pgid tpgid < <(ps -o pgid=,tpgid= -p $$) && [[ $pgid != "$$" && $pgid == "$tpgid" ]]; then
+  set -m
+  "$pi" "$@"
+else
+  exec "$pi" "$@"
+fi

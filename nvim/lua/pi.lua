@@ -40,13 +40,13 @@ local function listener_alive(sock)
 end
 
 ---@return table?
-local function session_layout() return rex { 'window', 'ls', '-s', vim.env.REX_SESSION, '--json' } end
+local function session_layout() return rex { 'window', 'ls', '-s', vim.env.REX_BLOCK, '--json' } end
 
 ---@param layout table?
 ---@return { block_id: string, window_id: string, sock: string, window: string, label: string }[]
 local function live_bridges(layout)
     if not layout then return {} end
-    local session = vim.env.REX_SESSION
+    local session = vim.env.REX_BLOCK
     local out = {}
     for index, window in ipairs(layout.windows) do
         for _, layer in ipairs(window.layers) do
@@ -84,7 +84,7 @@ end
 
 ---@param cb fun(target: table?, layout: table?)
 local function resolve_target(cb)
-    if vim.env.REX_SESSION == nil then
+    if vim.env.REX_BLOCK == nil then
         notify('pi integration requires Rex', vim.log.levels.ERROR)
         return cb(nil)
     end
@@ -114,11 +114,11 @@ end
 ---@param target { block_id: string, window_id: string }
 ---@param layout table
 local function show_target(target, layout)
-    local session = vim.env.REX_SESSION
+    local session = vim.env.REX_BLOCK
     local function focus_target()
         rex_async(
             { 'focus', '-s', session, target.block_id },
-            function() rex_async { 'do', 'session.select', 'session_id=' .. session, 'window_id=' .. target.window_id } end
+            function() rex_async { 'do', 'session.select', 'session_id=' .. layout.session_id, 'window_id=' .. target.window_id } end
         )
     end
     local layer_id = editor_floating_layer(layout)

@@ -218,7 +218,7 @@ async function removeOtherWorktree(
 }
 
 async function closeTab(branch: string, signal?: AbortSignal): Promise<string> {
-  const session = process.env.REX_SESSION;
+  const session = process.env.REX_BLOCK;
 
   if (!session) return "";
 
@@ -291,20 +291,20 @@ async function openTab(
 }
 
 async function clearTabLabel(branch: string): Promise<void> {
-  const { REX_SESSION, REX_BLOCK } = process.env;
+  const { REX_BLOCK } = process.env;
 
-  if (!REX_SESSION || !REX_BLOCK) return;
+  if (!REX_BLOCK) return;
 
-  const window = (await rexWindows(REX_SESSION)).find((w) =>
+  const window = (await rexWindows(REX_BLOCK)).find((w) =>
     w.layers.some((l) => l.blocks.some((b) => b.block_id === REX_BLOCK)),
   );
 
   if (window?.label === branch)
-    await rex(["window", "rename", "-s", REX_SESSION, window.window_id, ""]);
+    await rex(["window", "rename", "-s", REX_BLOCK, window.window_id, ""]);
 }
 
 async function describeWorktrees(repo: Repo, signal?: AbortSignal): Promise<WorktreeInfo[]> {
-  const session = process.env.REX_SESSION;
+  const session = process.env.REX_BLOCK;
   const windows = session ? await rexWindows(session, signal).catch(() => []) : [];
 
   return Promise.all(
@@ -717,7 +717,7 @@ export default function (pi: ExtensionAPI) {
       block_id: Type.Optional(Type.String()),
     }),
     async execute(_id, { action, branch, base, task }, signal, _onUpdate, ctx) {
-      const session = process.env.REX_SESSION;
+      const session = process.env.REX_BLOCK;
 
       if (action === "list") {
         const repo = await openRepo(ctx.cwd, signal);

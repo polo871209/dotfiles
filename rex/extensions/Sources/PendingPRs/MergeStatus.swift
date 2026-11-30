@@ -19,6 +19,9 @@ extension CheckContext {
 }
 
 extension OpenNode {
+    var headKey: String { "\(headRepository?.nameWithOwner ?? "")\t\(headRefName)" }
+    var baseKey: String { "\(repository.nameWithOwner)\t\(baseRefName)" }
+
     var pullRequest: PullRequest {
         let checks = commits.nodes.first?.commit.statusCheckRollup?.contexts.nodes ?? []
         let failing = checks.filter(\.failed)
