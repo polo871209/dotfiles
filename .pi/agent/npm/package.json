@@ -10,10 +10,10 @@
     "unpdf": "^1.9.1"
   },
   "devDependencies": {
-    "@earendil-works/pi-agent-core": "1.6.0",
-    "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-coding-agent": "1.6.0",
-    "@earendil-works/pi-tui": "1.6.0",
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-tui": "1.7.0",
     "@oxlint/plugins": "1.95.0",
     "@types/node": "^26.2.0",
     "@types/turndown": "^5.0.6",

@@ -388,9 +388,6 @@ window.mdview = {
     } else history.replaceState({ path, y: 0 }, "");
     setPath(path);
   },
-  scroll(top) {
-    syncTo(top);
-  },
 };
 
 document.addEventListener("click", (event) => {

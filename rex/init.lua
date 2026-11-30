@@ -208,7 +208,7 @@ local function hide_other_panels(window_id, shown_block_id)
 end
 
 -- https://www.superlogical.com/rex/docs/customize/resume-rules
-rex.set('resume.trust.pi', { command = { 'pi', '--session', rex.match.under '~/.pi/agent/sessions' } })
+rex.set('resume.trust.pi', { command = { 'pi', '--session', rex.match.uuid } })
 rex.set('resume.trust.lazygit', { command = { 'lazygit' } })
 rex.set('resume.trust.sofka', { command = { 'sofka' } })
 rex.set('resume.trust.nvim', {
@@ -366,6 +366,68 @@ action {
         }
         local sent = must(rex.exec({ 'nc', '-U', home .. '/Library/Caches/rex-session-picker.sock' }, { stdin = request .. '\n', timeout = 2 }))
         if not sent.ok then error('Rex does not load the session picker. Run `just rex`, then reopen Rex.', 0) end
+    end,
+}
+
+local mdview_socket = home .. '/Library/Caches/rex-mdview.sock'
+
+-- Newest first, so a file that an agent just wrote is on top. Outside a git repository, find looks four levels down.
+local list_previewable = [[
+{ git ls-files -z -co --exclude-standard -- '*.md' '*.markdown' '*.mdx' '*.html' '*.htm' 2>/dev/null ||
+  find . -maxdepth 4 -type d \( -name .git -o -name node_modules \) -prune -o -type f \( -name '*.md' -o -name '*.markdown' -o -name '*.mdx' -o -name '*.html' -o -name '*.htm' \) -print0 2>/dev/null; } |
+  xargs -0 ls -t 2>/dev/null
+]]
+
+local function pick_previewable(ctx)
+    local dir = foreground_cwd(ctx) or error('The focused pane has no working directory', 0)
+    -- ls exits 1 for a tracked file that was deleted, and still lists the rest.
+    local listed = must(rex.exec({ '/bin/sh', '-c', list_previewable }, { cwd = dir, timeout = 5 }))
+    local items = {}
+    for line in listed.stdout:gmatch '[^\n]+' do
+        local relative = line:gsub('^%./', '')
+        items[#items + 1] = { id = dir .. '/' .. relative, title = relative, icon = 'document' }
+        if #items == 2000 then break end
+    end
+    if #items == 0 then error('No markdown or HTML file under ' .. tilde_path(dir), 0) end
+    return rex.ui.pick { title = 'Preview', placeholder = 'Filter files', items = items }
+end
+
+-- The pane only keeps the socket open: the extension draws the viewer over it, and closing either side ends both.
+-- nc half-closes the socket when its stdin ends, so cat keeps stdin open until the pane's terminal closes.
+local function preview_pane(ctx, path)
+    local hello = rex.json.encode { path = path, session = ctx.session_id, search_path = rex_bin_dir }
+    return shell_block {
+        label = 'mdview',
+        command = {
+            '/bin/bash',
+            '-c',
+            [[exec /usr/bin/nc -U "$1" < <(printf '{"block":"%s","open":%s}\n' "$REX_BLOCK" "$0"; exec cat)]],
+            hello,
+            mdview_socket,
+        },
+    }
+end
+
+local function focused_mdview(ctx)
+    for _, entry in ipairs(view_blocks()) do
+        if entry.block.block_id == ctx.block_id and entry.block.label == 'mdview' then return true end
+    end
+end
+
+-- rex.ui.pick fails inside pcall, so this uses rex.action instead of the action wrapper.
+rex.action {
+    name = 'mdview',
+    title = 'Preview Markdown or HTML',
+    description = 'Pick a file under the focused pane, and show it in a split, or in a floating pane with float=true. Run it in a preview to close that preview.',
+    args = { path = 'string?', float = 'boolean?' },
+    run = function(ctx, args)
+        if focused_mdview(ctx) then return must(rex.call('block.close', { session_id = ctx.session_id, block_id = ctx.block_id })) end
+        if not must(rex.exec { '/bin/test', '-S', mdview_socket }).ok then error('Rex does not load mdview. Run `just rex`, then reopen Rex.', 0) end
+        local path = args.path or pick_previewable(ctx)
+        if not path then return end
+        local layout = preview_pane(ctx, path)
+        if args.float then return must(rex.session.new_layer { bounds = { 0.5, 0.04, 0.48, 0.92 }, layout = layout, focus = true }) end
+        must(rex.session.new_split { anchor_id = ctx.block_id, direction = 'horizontal', side = 'after', layout = layout, focus = true })
     end,
 }
 
@@ -617,6 +679,8 @@ action {
 rex.bind('shift+cmd+k', 'client.palette.toggle')
 rex.bind('ctrl+alt+shift+cmd+s', 'client.sidebar.toggle')
 rex.bind('cmd+k', 'session_picker')
+rex.bind('ctrl+m', 'mdview')
+rex.bind('ctrl+shift+m', 'mdview', { float = true })
 
 rex.bind('cmd+t', 'tab_new_next')
 rex.bind('cmd+up', 'client.tab.previous')

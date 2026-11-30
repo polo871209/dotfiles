@@ -1,4 +1,5 @@
 import ClaudeUsage
+import Mdview
 import PendingPRs
 import SessionPicker
 import Toast
@@ -10,5 +11,6 @@ public func rexExtensionsStart() {
         UsagePanels.shared.start()
         PendingHost.shared.start()
         ToastHost.shared.start()
+        MdviewHost.shared.start()
     }
 }

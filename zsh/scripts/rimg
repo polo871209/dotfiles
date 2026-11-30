@@ -1,0 +1,43 @@
+#!/usr/bin/env zsh
+# Usage: rimg FILE.png
+# Shows a PNG inline in the terminal, scaled down to fit the screen.
+set -eu
+zmodload zsh/mathfunc
+
+file=${1:?usage: rimg FILE.png}
+file=${file:A}
+# The Kitty graphics protocol takes only PNG or raw pixels.
+if [[ $(file -b --mime-type -- $file) != image/png ]]; then
+  print -u2 "rimg: not a PNG: $file"
+  exit 1
+fi
+
+header=($(od -An -tu1 -j16 -N8 -- $file))
+img_w=$(( header[1] << 24 | header[2] << 16 | header[3] << 8 | header[4] ))
+img_h=$(( header[5] << 24 | header[6] << 16 | header[7] << 8 | header[8] ))
+
+read rows cols < <(stty size </dev/tty)
+saved=$(stty -g </dev/tty)
+trap 'stty $saved </dev/tty' EXIT
+stty -icanon -echo </dev/tty
+printf '\e[16t' >/dev/tty
+reply=""
+while read -t 1 -k1 ch </dev/tty; do reply+=$ch; [[ $ch == t ]] && break; done
+stty $saved </dev/tty
+if [[ $reply != *$'\e[6;'*t ]]; then
+  print -u2 "rimg: the terminal did not report its cell size"
+  exit 1
+fi
+cell=(${(s:;:)${${reply#*\[6;}%t}})
+
+# Leave one row for the prompt, and never scale up.
+sx=$(( 1.0 * cols * cell[2] / img_w ))
+sy=$(( 1.0 * (rows - 1) * cell[1] / img_h ))
+scale=$(( sx < sy ? sx : sy ))
+(( scale > 1 )) && scale=1
+w=$(( int(img_w * scale / cell[2]) ))
+h=$(( int(img_h * scale / cell[1]) ))
+(( w > 0 )) || w=1
+(( h > 0 )) || h=1
+
+printf '\e_Ga=T,f=100,t=f,q=2,c=%d,r=%d;%s\e\\\n' $w $h "$(print -rn -- $file | base64)" >/dev/tty

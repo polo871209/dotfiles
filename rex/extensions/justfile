@@ -3,8 +3,16 @@ support := env("HOME") / "Library/Application Support/rex-extensions"
 label := "local.rex-extensions"
 agent := env("HOME") / "Library/LaunchAgents" / label + ".plist"
 
+shiki := "4.5.0"
+esbuild := "0.28.2"
+mermaid := "12.0.0"
+firacode := "6.2.0"
+slugger := "2.0.0"
+vendor := "Sources/Mdview/Resources/vendor"
+cdn := "https://cdn.jsdelivr.net/npm"
+
 # Build and install the extensions, patch Rex, start a launch agent that patches Rex again after each Rex update, reload init.lua, and reopen Rex
-patch:
+patch: vendor
     #!/bin/sh
     set -eu
     swift build -c release
@@ -12,6 +20,8 @@ patch:
     # A new inode, so a running Rex keeps the dylib it mapped.
     install -m 755 .build/release/libRexExtensions.dylib "{{ support }}/RexExtensions.dylib.new"
     mv -f "{{ support }}/RexExtensions.dylib.new" "{{ support }}/RexExtensions.dylib"
+    rm -rf "{{ support }}/mdview"
+    ditto Sources/Mdview/Resources "{{ support }}/mdview"
     install -m 755 .build/release/insert-dylib patch-rex "{{ support }}/"
     "{{ support }}/patch-rex"
     launchctl bootout "gui/$(id -u)/{{ label }}" 2>/dev/null || true
@@ -52,6 +62,16 @@ unpatch:
     ditto "{{ support }}/official/Rex.app" "{{ app }}"
     echo "Official Rex restored. Quit Rex (⌘Q) and open it again."
 
+# Download mdview's pinned browser assets and bundle Shiki into the git-ignored vendor directory
+vendor:
+    mkdir -p {{ vendor }}
+    npm install --silent --no-save --prefix .build/shiki shiki@{{ shiki }} esbuild@{{ esbuild }}
+    rm -rf {{ vendor }}/shiki
+    cd .build/shiki && node_modules/.bin/esbuild shiki --bundle --splitting --format=esm --minify --log-level=warning --entry-names=shiki '--chunk-names=[hash]' --outdir=../../{{ vendor }}/shiki
+    curl -fsSLo {{ vendor }}/mermaid.min.js {{ cdn }}/mermaid@{{ mermaid }}/dist/mermaid.min.js
+    curl -fsSLo {{ vendor }}/FiraCode-VF.woff2 {{ cdn }}/firacode@{{ firacode }}/distr/woff2/FiraCode-VF.woff2
+    curl -fsSLo {{ vendor }}/github-slugger.js {{ cdn }}/github-slugger@{{ slugger }}/+esm
+
 # Run the Swift tests
-test:
+test: vendor
     swift test

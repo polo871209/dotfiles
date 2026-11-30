@@ -1,1 +1,0 @@
-require('ft').preview()

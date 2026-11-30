@@ -113,7 +113,7 @@ p() { clear; pi --continue "$@"; clear; }
 alias pwd='printf %s "$PWD" | pbcopy'
 alias sz="source ${ZDOTDIR:-$HOME}/.zshrc"
 alias tf="terraform"
-alias up="brew update && brew upgrade -y && brew cleanup && mise upgrade && mise prune -y && pi update && pi update --extensions"
+alias up="brew update && brew upgrade -y && brew cleanup && mise upgrade && mise prune -y && pi update --all"
 alias brewdump="brew bundle dump --force --file=~/dotfiles/Brewfile --formula --cask --tap --mas --no-describe"
 db() {
   docker start pg18 >/dev/null 2>&1 ||

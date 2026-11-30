@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import mdview
+@testable import Mdview
 
 @Suite struct MarkdownTests {
     @Test func tagsBlocksWithSourceLines() {
@@ -72,34 +72,46 @@ import Testing
 }
 
 @Suite struct AssetsTests {
+    let root = URL(filePath: #filePath).deletingLastPathComponent()
+        .appending(path: "../../Sources/Mdview/Resources").standardizedFileURL
+
     @Test func servesBundledFiles() {
-        #expect(Assets.resolve(URL(string: "mdview://app/app.js")!) != nil)
+        #expect(Assets.resolve(URL(string: "mdview://app/app.js")!, root: root) != nil)
     }
 
     @Test func refusesPathTraversal() {
-        #expect(Assets.resolve(URL(string: "mdview://app/../../Package.swift")!) == nil)
+        #expect(Assets.resolve(URL(string: "mdview://app/../../Package.swift")!, root: root) == nil)
     }
 
     @Test func servesOnlyImagesFromDisk() {
-        #expect(Assets.resolve(URL(string: "mdview://file/tmp/a.png")!) != nil)
-        #expect(Assets.resolve(URL(string: "mdview://file/Users/me/.ssh/id_ed25519")!) == nil)
-        #expect(Assets.resolve(URL(string: "mdview://file/Users/me/notes.md")!) == nil)
+        #expect(Assets.resolve(URL(string: "mdview://file/tmp/a.png")!, root: root) != nil)
+        #expect(
+            Assets.resolve(URL(string: "mdview://file/Users/me/.ssh/id_ed25519")!, root: root)
+                == nil)
+        #expect(Assets.resolve(URL(string: "mdview://file/Users/me/notes.md")!, root: root) == nil)
     }
 
     @Test func servesAnHTMLDocumentOnlyTheFilesUnderItsDirectory() {
         let site = URL(filePath: "/tmp/site")
         #expect(
-            Assets.resolve(URL(string: "mdview://file/tmp/site/css/style.css")!, under: site) != nil
+            Assets.resolve(
+                URL(string: "mdview://file/tmp/site/css/style.css")!, root: root, under: site)
+                != nil
         )
-        #expect(Assets.resolve(URL(string: "mdview://file/tmp/style.css")!, under: site) == nil)
         #expect(
-            Assets.resolve(URL(string: "mdview://file/tmp/site/../secret.txt")!, under: site) == nil
+            Assets.resolve(URL(string: "mdview://file/tmp/style.css")!, root: root, under: site)
+                == nil)
+        #expect(
+            Assets.resolve(
+                URL(string: "mdview://file/tmp/site/../secret.txt")!, root: root, under: site)
+                == nil
         )
     }
 
     @Test func blocksScriptsFromRawHTML() throws {
         let page = try String(
-            contentsOf: #require(Assets.resolve(URL(string: "mdview://app/index.html")!)),
+            contentsOf: #require(
+                Assets.resolve(URL(string: "mdview://app/index.html")!, root: root)),
             encoding: .utf8)
         let policy = try #require(
             page.firstMatch(of: /http-equiv="Content-Security-Policy" content="([^"]*)"/)

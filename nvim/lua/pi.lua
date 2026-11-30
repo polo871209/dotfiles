@@ -238,26 +238,6 @@ function M.send_selection()
     end)
 end
 
----@return { sock: string, window: string, label: string }[]?, string? error when there is no list
-function M.listeners()
-    if vim.env.REX_SESSION == nil then return nil, 'nvim does not run inside Rex' end
-    local live = live_bridges(session_layout())
-    if #live == 0 then return nil, 'no pi listener in this Rex session' end
-    return vim.tbl_map(function(p) return { sock = p.sock, window = p.window, label = p.label } end, live)
-end
-
----@param sock string
----@param file { path: string, sline: integer, eline: integer, ft: string, content: string, total: integer }
----@param comment string
----@param on_done fun(ok: boolean, info: string)
-function M.send_comment(sock, file, comment, on_done)
-    local done = vim.schedule_wrap(on_done)
-    send(sock, { file = file, mode = 'steer' }, function(ok, info)
-        if not ok then return done(false, info) end
-        send(sock, { text = comment }, done)
-    end)
-end
-
 ---@return boolean
 local function has_file_buffer()
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do

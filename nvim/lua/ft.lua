@@ -10,13 +10,6 @@ function M.prose()
     M.undo 'setl spell<'
 end
 
-function M.preview()
-    if vim.g.pi_agent or vim.fn.has 'mac' == 0 then return end
-    local mdview = require 'mdview'
-    vim.keymap.set('n', mdview.TOGGLE, function() mdview.toggle() end, { buffer = true, desc = '[T]oggle [M]dview preview' })
-    M.undo('silent! nunmap <buffer> ' .. mdview.TOGGLE)
-end
-
 ---@class ft.IndentOpts
 ---@field width integer
 ---@field expandtab boolean? omit to leave 'expandtab' alone (gofmt keeps tabs)

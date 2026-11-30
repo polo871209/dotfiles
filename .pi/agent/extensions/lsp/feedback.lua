@@ -10,6 +10,10 @@ local FIXALL_KINDS = {
     'source.organizeImports',
 }
 
+-- The LSP spec lets a server ignore `context.only`, and sourcekit-lsp returns refactors such as
+-- "Convert Comment to Doc Comment" for every kind, so filter by kind here.
+local function is_kind(action, kind) return action.kind == kind or vim.startswith(action.kind or '', kind .. '.') end
+
 local function edit_is_single_file(workspace_edit, self_file)
     local function same(uri) return uri ~= nil and vim.uri_to_fname(uri) == self_file end
     if workspace_edit.documentChanges then
@@ -53,7 +57,7 @@ local function apply_code_actions(bufnr, remaining)
             if ok and results then
                 for _, res in pairs(results) do
                     for _, action in ipairs(res.result or {}) do
-                        if action.edit and edit_is_single_file(action.edit, self_file) then
+                        if action.edit and is_kind(action, kind) and edit_is_single_file(action.edit, self_file) then
                             pcall(vim.lsp.util.apply_workspace_edit, action.edit, enc)
                             changed = true
                         end

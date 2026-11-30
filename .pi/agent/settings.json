@@ -3,7 +3,9 @@
   "defaultProvider": "anthropic",
   "defaultModel": "claude-opus-5-5",
   "defaultThinkingLevel": "high",
-  "defaultTools": ["+codemode"],
+  "defaultTools": [
+    "+codemode"
+  ],
   "theme": "catppuccin-mocha",
   "fullscreenScrollbar": "hidden",
   "outputPad": 0,
@@ -13,7 +15,7 @@
   },
   "quietStartup": true,
   "collapseChangelog": true,
-  "lastChangelogVersion": "1.6.1",
+  "lastChangelogVersion": "1.7.0",
   "warnings": {
     "anthropicExtraUsage": false
   },
@@ -28,7 +30,12 @@
     "skipPrompt": true
   },
   "defaultProjectTrust": "always",
-  "enableInstallTelemetry": false,
-  "selfUpdateCommand": ["mise", "upgrade", "npm:{packageName}"],
-  "skills": ["~/dotfiles/.agents/skills"]
+  "selfUpdateCommand": [
+    "mise",
+    "upgrade",
+    "npm:{packageName}"
+  ],
+  "skills": [
+    "~/dotfiles/.agents/skills"
+  ]
 }

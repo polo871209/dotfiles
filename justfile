@@ -27,10 +27,7 @@ link:
 update-skill:
     DISABLE_TELEMETRY=1 GITHUB_TOKEN="$(gh auth token)" npx -y skills@latest update -p -y
 
-# Native markdown viewer that nvim opens with <leader>tm: `just mdview`, `just mdview test`
-mod mdview "nvim/mdview"
-
-# Rex app extensions, such as the ⌘K session picker: `just rex` patches Rex, `just rex unpatch`
+# Rex app extensions, such as the ⌘K session picker and the ⌃M markdown viewer: `just rex` patches Rex, `just rex unpatch`
 mod rex "rex/extensions"
 
 # Build the zsh prompt and install it to ~/.local/bin, where zsh finds it
