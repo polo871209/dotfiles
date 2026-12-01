@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Text } from "@earendil-works/pi-tui";
+import { Box, Container, Text, type TUI } from "@earendil-works/pi-tui";
 
 export function stepsWidget(title: string, steps: string[], active: number) {
   const lines = [
@@ -7,7 +7,7 @@ export function stepsWidget(title: string, steps: string[], active: number) {
     ...steps.map((step, index) => `${index < active ? "✓" : index === active ? "→" : "○"} ${step}`),
   ];
 
-  return (_tui: unknown, theme: Theme) => {
+  return (_tui: TUI, theme: Theme) => {
     const container = new Container();
 
     const build = () => {

@@ -6,6 +6,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { attach, type NeovimClient } from "neovim";
+import { type Static, type TSchema, Type } from "typebox";
+import { Value } from "typebox/value";
 import { surviveReload } from "../shared/reload";
 
 const DRIVER_PATH = path.join(import.meta.dirname, "driver.lua");
@@ -25,6 +27,16 @@ const log = (msg: string) => {
 };
 
 type ProgressFn = (text: string) => void;
+
+export type DriverArgs = NonNullable<Parameters<NeovimClient["lua"]>[1]>;
+
+type LuaValue = Awaited<ReturnType<NeovimClient["lua"]>>;
+
+const decode = <S extends TSchema>(schema: S, value: LuaValue | null): Static<S> => {
+  if (Value.Check(schema, value)) return value;
+
+  throw new Error(`nvim returned an unexpected value: ${JSON.stringify(value)?.slice(0, 200)}`);
+};
 
 interface NvimSession {
   socket: net.Socket;
@@ -52,8 +64,12 @@ const laneAborts: Record<Lane, AbortController> = {
 const socketPath = (lane: Lane) => path.join(RUNTIME_DIR, `${lane}.sock`);
 const lockPath = (lane: Lane) => path.join(RUNTIME_DIR, `${lane}.lock`);
 
+interface ExitHook {
+  disconnect?: () => void;
+}
+
 surviveReload("__piLspExitHook", () => {
-  const hook: { disconnect?: () => void } = {};
+  const hook: ExitHook = {};
   process.on("exit", () => {
     try {
       hook.disconnect?.();
@@ -311,9 +327,10 @@ export const restartDaemons = async (): Promise<boolean> => {
     if (!client) continue;
     killed = true;
 
-    const pid = (await withTimeout(client.lua("return vim.uv.os_getpid()", []), 1_000)) as
-      | number
-      | null;
+    const pid = decode(
+      Type.Union([Type.Number(), Type.Null()]),
+      await withTimeout(client.lua("return vim.uv.os_getpid()", []), 1_000),
+    );
 
     await withTimeout(client.command("qall!"), 500);
     dropLane(lane);
@@ -354,35 +371,35 @@ end
 if _G.PiDaemon then return PiDaemon.guard(f, ...) end
 return f(...)`;
 
-const isBusy = (res: unknown): boolean =>
-  typeof res === "object" && res !== null && "__pi_busy" in res;
+const Busy = Type.Object({ __pi_busy: Type.Literal(true) });
 
 const abortReason = (signal: AbortSignal): Error =>
   signal.reason instanceof Error ? signal.reason : new Error("aborted");
 
-const callGuarded = async <T>(
+const callGuarded = async (
   client: NeovimClient,
   code: string,
-  args: unknown[],
+  args: DriverArgs,
   signal: AbortSignal,
-): Promise<T> => {
+): Promise<LuaValue> => {
   for (;;) {
     if (signal.aborted) throw abortReason(signal);
-    const res = await client.lua(guarded(code), args as never);
+    const res = await client.lua(guarded(code), args);
 
-    if (!isBusy(res)) return res as T;
+    if (!Value.Check(Busy, res)) return res;
     await sleep(40);
   }
 };
 
-export const callLua = async <T = unknown>(
+export const callLua = async <S extends TSchema>(
   cwd: string,
   code: string,
-  args: unknown[],
+  args: DriverArgs,
+  schema: S,
   signal: AbortSignal | undefined,
   onProgress?: ProgressFn,
   lane: Lane = "main",
-): Promise<T> => {
+): Promise<Static<S>> => {
   const { client } = await getSession(lane, cwd, onProgress);
 
   const combined = signal
@@ -391,7 +408,7 @@ export const callLua = async <T = unknown>(
 
   if (combined.aborted) throw abortReason(combined);
 
-  return new Promise<T>((resolve, reject) => {
+  return new Promise<Static<S>>((resolve, reject) => {
     const onAbort = () => {
       combined.removeEventListener("abort", onAbort);
       reject(abortReason(combined));
@@ -401,11 +418,16 @@ export const callLua = async <T = unknown>(
     enqueue(lane, () => {
       if (combined.aborted) throw abortReason(combined);
 
-      return callGuarded<T>(client, code, args, combined);
+      return callGuarded(client, code, args, combined);
     }).then(
       (v) => {
         combined.removeEventListener("abort", onAbort);
-        resolve(v);
+
+        try {
+          resolve(decode(schema, v));
+        } catch (e) {
+          reject(e);
+        }
       },
       (e) => {
         combined.removeEventListener("abort", onAbort);
@@ -415,23 +437,25 @@ export const callLua = async <T = unknown>(
   });
 };
 
-export const callDriver = async <T = unknown>(
+export const callDriver = async <S extends TSchema>(
   cwd: string,
   fn: string,
-  args: unknown[],
+  args: DriverArgs,
+  schema: S,
   signal: AbortSignal | undefined,
   onProgress?: ProgressFn,
-): Promise<T> => {
+): Promise<Static<S>> => {
   await loadLuaFile(cwd, "driver", DRIVER_PATH, "main", () => onProgress?.("loading lsp driver…"));
 
   const timeoutSignal = AbortSignal.timeout(
     15_000 + (Array.isArray(args[0]) ? Math.max(1, args[0].length) : 1) * 8_000,
   );
 
-  return callLua<T>(
+  return callLua(
     cwd,
     `return PiLsp.${fn}(...)`,
     args,
+    schema,
     signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
     onProgress,
   );
@@ -453,10 +477,10 @@ const loadLuaOnce = async (
   if (loadedHere.has(cacheKey)) return;
   const flag = `pi_lua_${key}`;
 
-  if ((await client.lua(`return vim.g[...]`, [flag] as never)) !== hash) {
+  if ((await client.lua(`return vim.g[...]`, [flag])) !== hash) {
     const deadline = AbortSignal.timeout(20_000);
     await callGuarded(client, src, [], deadline);
-    await client.lua(`local k, v = ...; vim.g[k] = v`, [flag, hash] as never);
+    await client.lua(`local k, v = ...; vim.g[k] = v`, [flag, hash]);
   }
 
   loadedHere.add(cacheKey);
@@ -483,21 +507,26 @@ export const loadLuaFile = async (
   await loadLuaOnce(cwd, key, cached.src, lane);
 };
 
-interface DaemonInfo {
-  pid: number;
-  epoch: string;
-  uptime_s: number;
-  clients: number;
-  client_pids: number[];
-  rss_mb: number;
-  busy: boolean;
-}
+const DaemonInfo = Type.Object({
+  pid: Type.Number(),
+  epoch: Type.String(),
+  uptime_s: Type.Number(),
+  clients: Type.Number(),
+  client_pids: Type.Array(Type.Number()),
+  rss_mb: Type.Number(),
+  busy: Type.Boolean(),
+});
+
+type DaemonInfo = Static<typeof DaemonInfo>;
 
 export const daemonInfo = async (cwd: string, lane: Lane = "main"): Promise<DaemonInfo | null> => {
   const { client } = await getSession(lane, cwd);
 
   try {
-    return (await client.lua("return _G.PiDaemon and PiDaemon.info()", [])) as DaemonInfo | null;
+    return decode(
+      Type.Union([DaemonInfo, Type.Null()]),
+      await client.lua("return _G.PiDaemon and PiDaemon.info()", []),
+    );
   } catch {
     return null;
   }

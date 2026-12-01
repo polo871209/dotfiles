@@ -324,14 +324,17 @@ function buildMultiSelectAnswer(
   q: QuestionData,
   custom: string | undefined,
 ): QuestionAnswer {
-  return {
+  const answer: QuestionAnswer = {
     questionIndex: state.currentTab,
     question: q.question,
     kind: "multi",
     answer: null,
     selected: q.options.filter((_, i) => state.multiSelectChecked.has(i)).map((o) => o.label),
-    ...(custom && custom.trim().length > 0 ? { custom } : {}),
   };
+
+  if (custom?.trim()) answer.custom = custom;
+
+  return answer;
 }
 
 function persistMultiSelectAnswer(
@@ -391,107 +394,126 @@ function reduce(
   action: QuestionnaireAction,
   ctx: ApplyContext,
 ): ApplyResult {
-  return (
-    (
-      {
-        nav: ((state, action, ctx) => {
-          const item = (ctx.itemsByTab[state.currentTab] ?? [])[action.nextIndex];
-          const inputMode = item ? ROW_INTENT_META[item.kind].activatesInputMode : false;
+  const handlers = {
+    nav: ((state, action, ctx) => {
+      const item = (ctx.itemsByTab[state.currentTab] ?? [])[action.nextIndex];
+      const inputMode = item ? ROW_INTENT_META[item.kind].activatesInputMode : false;
 
-          const next: QuestionnaireState = {
-            ...state,
-            optionIndex: action.nextIndex,
-            inputMode,
-          };
+      const next: QuestionnaireState = {
+        ...state,
+        optionIndex: action.nextIndex,
+        inputMode,
+      };
 
-          if (!inputMode) return { state: next, effects: [{ kind: "clear_input_buffer" }] };
-          const prior = state.answers.get(state.currentTab);
+      if (!inputMode) return { state: next, effects: [{ kind: "clear_input_buffer" }] };
+      const prior = state.answers.get(state.currentTab);
 
-          const priorText =
-            prior?.kind === "custom"
-              ? prior.answer
-              : prior?.kind === "multi"
-                ? prior.custom
-                : undefined;
+      const priorText =
+        prior?.kind === "custom"
+          ? prior.answer
+          : prior?.kind === "multi"
+            ? prior.custom
+            : undefined;
 
-          if (typeof priorText === "string") {
-            return {
-              state: next,
-              effects: [{ kind: "set_input_buffer", value: priorText }],
-            };
-          }
+      if (typeof priorText === "string") {
+        return {
+          state: next,
+          effects: [{ kind: "set_input_buffer", value: priorText }],
+        };
+      }
 
-          return { state: next, effects: [] };
-        }) satisfies Handler<"nav">,
-        tab_switch: ((state, action, ctx) =>
-          switchTabResult(state, action.nextTab, ctx)) satisfies Handler<"tab_switch">,
-        confirm: ((state, action, ctx) => {
-          const answer = action.answer;
-          const answers = new Map(state.answers);
-          answers.set(answer.questionIndex, answer);
-          const next: QuestionnaireState = { ...state, answers };
+      return { state: next, effects: [] };
+    }) satisfies Handler<"nav">,
+    tab_switch: ((state, action, ctx) =>
+      switchTabResult(state, action.nextTab, ctx)) satisfies Handler<"tab_switch">,
+    confirm: ((state, action, ctx) => {
+      const answer = action.answer;
+      const answers = new Map(state.answers);
+      answers.set(answer.questionIndex, answer);
+      const next: QuestionnaireState = { ...state, answers };
 
-          if (action.autoAdvanceTab !== undefined)
-            return switchTabResult(next, action.autoAdvanceTab, ctx);
+      if (action.autoAdvanceTab !== undefined)
+        return switchTabResult(next, action.autoAdvanceTab, ctx);
 
-          return doneFor(next, ctx, false);
-        }) satisfies Handler<"confirm">,
-        toggle: ((state, action, ctx) => {
-          const checked = new Set(state.multiSelectChecked);
+      return doneFor(next, ctx, false);
+    }) satisfies Handler<"confirm">,
+    toggle: ((state, action, ctx) => {
+      const checked = new Set(state.multiSelectChecked);
 
-          if (checked.has(action.index)) checked.delete(action.index);
-          else checked.add(action.index);
+      if (checked.has(action.index)) checked.delete(action.index);
+      else checked.add(action.index);
 
-          const intermediate: QuestionnaireState = {
-            ...state,
-            multiSelectChecked: checked,
-          };
+      const intermediate: QuestionnaireState = {
+        ...state,
+        multiSelectChecked: checked,
+      };
 
-          return {
-            state: {
-              ...intermediate,
-              answers: persistMultiSelectAnswer(
-                intermediate,
-                ctx,
-                state.answers.get(state.currentTab)?.custom,
-              ),
-            },
-            effects: [],
-          };
-        }) satisfies Handler<"toggle">,
-        multi_confirm: ((state, action, ctx) => {
-          const q = ctx.questions[state.currentTab];
+      return {
+        state: {
+          ...intermediate,
+          answers: persistMultiSelectAnswer(
+            intermediate,
+            ctx,
+            state.answers.get(state.currentTab)?.custom,
+          ),
+        },
+        effects: [],
+      };
+    }) satisfies Handler<"toggle">,
+    multi_confirm: ((state, action, ctx) => {
+      const q = ctx.questions[state.currentTab];
 
-          if (!q) return { state, effects: [] };
-          const answers = new Map(state.answers);
-          answers.set(
-            state.currentTab,
-            buildMultiSelectAnswer(state, q, state.answers.get(state.currentTab)?.custom),
-          );
-          const next: QuestionnaireState = { ...state, answers };
+      if (!q) return { state, effects: [] };
+      const answers = new Map(state.answers);
+      answers.set(
+        state.currentTab,
+        buildMultiSelectAnswer(state, q, state.answers.get(state.currentTab)?.custom),
+      );
+      const next: QuestionnaireState = { ...state, answers };
 
-          if (action.autoAdvanceTab !== undefined)
-            return switchTabResult(next, action.autoAdvanceTab, ctx);
+      if (action.autoAdvanceTab !== undefined)
+        return switchTabResult(next, action.autoAdvanceTab, ctx);
 
-          return doneFor(next, ctx, false);
-        }) satisfies Handler<"multi_confirm">,
-        custom_text: ((state, action, ctx) => ({
-          state: {
-            ...state,
-            answers: persistMultiSelectAnswer(state, ctx, action.text),
-          },
-          effects: [],
-        })) satisfies Handler<"custom_text">,
-        cancel: (s, _a, c) => doneFor(s, c, true),
-        submit: (s, _a, c) => doneFor(s, c, false),
-        toggle_collapsed: (s) => ({
-          state: { ...s, collapsed: !s.collapsed },
-          effects: [],
-        }),
-        ignore: (s) => ({ state: s, effects: [] }),
-      } satisfies { [K in QuestionnaireAction["kind"]]: Handler<K> }
-    )[action.kind] as Handler<typeof action.kind>
-  )(state, action as never, ctx);
+      return doneFor(next, ctx, false);
+    }) satisfies Handler<"multi_confirm">,
+    custom_text: ((state, action, ctx) => ({
+      state: {
+        ...state,
+        answers: persistMultiSelectAnswer(state, ctx, action.text),
+      },
+      effects: [],
+    })) satisfies Handler<"custom_text">,
+    cancel: (s, _a, c) => doneFor(s, c, true),
+    submit: (s, _a, c) => doneFor(s, c, false),
+    toggle_collapsed: (s) => ({
+      state: { ...s, collapsed: !s.collapsed },
+      effects: [],
+    }),
+    ignore: (s) => ({ state: s, effects: [] }),
+  } satisfies { [K in QuestionnaireAction["kind"]]: Handler<K> };
+
+  switch (action.kind) {
+    case "nav":
+      return handlers.nav(state, action, ctx);
+    case "tab_switch":
+      return handlers.tab_switch(state, action, ctx);
+    case "confirm":
+      return handlers.confirm(state, action, ctx);
+    case "toggle":
+      return handlers.toggle(state, action, ctx);
+    case "multi_confirm":
+      return handlers.multi_confirm(state, action, ctx);
+    case "custom_text":
+      return handlers.custom_text(state, action, ctx);
+    case "cancel":
+      return handlers.cancel(state, action, ctx);
+    case "submit":
+      return handlers.submit(state, action, ctx);
+    case "toggle_collapsed":
+      return handlers.toggle_collapsed(state);
+    case "ignore":
+      return handlers.ignore(state);
+  }
 }
 
 interface QuestionnaireSessionConfig {

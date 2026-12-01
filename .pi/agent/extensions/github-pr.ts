@@ -2,7 +2,7 @@ import type {
   ClassifierApi,
   ClassifierBoolQuestion,
   ClassifierModel,
-  JsonValue,
+  JsonObject,
   Usage,
 } from "@earendil-works/pi-ai";
 import {
@@ -14,7 +14,8 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { run } from "./shared/exec";
 
 const MAX_DIFF_BYTES = 48 * 1024;
@@ -53,48 +54,98 @@ function parsePr(pr: string): { number: number; repo?: string } | null {
   return null;
 }
 
-type Author = { login: string } | null;
+const GhAuthor = Type.Union([Type.Object({ login: Type.String() }), Type.Null()]);
 
-type ThreadComment = {
-  id: string;
-  isMinimized: boolean;
-  author: Author;
-  body: string;
-  pullRequestReview: { id: string } | null;
-};
+const ThreadComment = Type.Object({
+  id: Type.String(),
+  isMinimized: Type.Boolean(),
+  author: GhAuthor,
+  body: Type.String(),
+  pullRequestReview: Type.Union([Type.Object({ id: Type.String() }), Type.Null()]),
+});
 
-type Thread = {
-  id: string;
-  isResolved: boolean;
-  isOutdated: boolean;
-  path: string;
-  line: number | null;
-  comments: { totalCount: number; nodes: ThreadComment[] };
-};
+type ThreadComment = Static<typeof ThreadComment>;
 
-type IssueComment = {
-  id: string;
-  isMinimized: boolean;
-  author: Author;
-  body: string;
-  createdAt: string;
-};
+const Thread = Type.Object({
+  id: Type.String(),
+  isResolved: Type.Boolean(),
+  isOutdated: Type.Boolean(),
+  path: Type.String(),
+  line: Type.Union([Type.Number(), Type.Null()]),
+  comments: Type.Object({ totalCount: Type.Number(), nodes: Type.Array(ThreadComment) }),
+});
 
-type Review = {
-  id: string;
-  isMinimized: boolean;
-  author: Author;
-  state: string;
-  body: string;
-  submittedAt: string | null;
-  comments: { totalCount: number };
-};
+type Thread = Static<typeof Thread>;
 
-type PrData = {
-  comments: { totalCount: number; nodes: IssueComment[] };
-  reviews: { totalCount: number; nodes: Review[] };
-  reviewThreads: { totalCount: number; nodes: Thread[] };
-};
+const IssueComment = Type.Object({
+  id: Type.String(),
+  isMinimized: Type.Boolean(),
+  author: GhAuthor,
+  body: Type.String(),
+  createdAt: Type.String(),
+});
+
+const Review = Type.Object({
+  id: Type.String(),
+  isMinimized: Type.Boolean(),
+  author: GhAuthor,
+  state: Type.String(),
+  body: Type.String(),
+  submittedAt: Type.Union([Type.String(), Type.Null()]),
+  comments: Type.Object({ totalCount: Type.Number() }),
+});
+
+const connection = <T extends TSchema>(node: T) =>
+  Type.Object({ totalCount: Type.Number(), nodes: Type.Array(node) });
+
+const PrData = Type.Object({
+  comments: connection(IssueComment),
+  reviews: connection(Review),
+  reviewThreads: connection(Thread),
+});
+
+type PrData = Static<typeof PrData>;
+
+const PrView = Type.Object({
+  number: Type.Number(),
+  title: Type.String(),
+  state: Type.String(),
+  isDraft: Type.Boolean(),
+  baseRefName: Type.String(),
+  headRefName: Type.String(),
+  author: GhAuthor,
+  body: Type.String(),
+  labels: Type.Array(Type.Object({ name: Type.String() })),
+  additions: Type.Number(),
+  deletions: Type.Number(),
+  changedFiles: Type.Number(),
+  url: Type.String(),
+  mergeable: Type.String(),
+  reviewDecision: Type.String(),
+  files: Type.Array(
+    Type.Object({
+      path: Type.String(),
+      additions: Type.Number(),
+      deletions: Type.Number(),
+      changeType: Type.String(),
+    }),
+  ),
+  statusCheckRollup: Type.Union([
+    Type.Array(
+      Type.Object({
+        name: Type.Optional(Type.String()),
+        context: Type.Optional(Type.String()),
+        conclusion: Type.Optional(Type.String()),
+        state: Type.Optional(Type.String()),
+      }),
+    ),
+    Type.Null(),
+  ]),
+});
+
+const PrQueryResponse = Type.Object({
+  data: Type.Object({ repository: Type.Object({ pullRequest: PrData }) }),
+});
 
 const PR_QUERY = `
 query($owner:String!,$repo:String!,$number:Int!){
@@ -135,8 +186,7 @@ function queryPr(owner: string, repo: string, num: number, signal?: AbortSignal,
 }
 
 function parsePrData(stdout: string): PrData {
-  return (JSON.parse(stdout) as { data: { repository: { pullRequest: PrData } } }).data.repository
-    .pullRequest;
+  return Value.Parse(PrQueryResponse, JSON.parse(stdout)).data.repository.pullRequest;
 }
 
 function hasText(body: string): boolean {
@@ -251,7 +301,7 @@ type Post = {
   kind: "review" | "comment";
   id: string;
   isMinimized: boolean;
-  author: Author;
+  author: Static<typeof GhAuthor>;
   at: string | null;
   body: string;
   state?: string;
@@ -382,13 +432,18 @@ async function judge(
       {
         state: {
           posts: posts.length
-            ? timeline.map((p) => ({
-                kind: p.kind,
-                author: p.author?.login ?? "?",
-                at: p.at,
-                ...(p.state ? { state: p.state } : {}),
-                body: cleanBody(p.body, 1536),
-              }))
+            ? timeline.map((p) => {
+                const post: JsonObject = {
+                  kind: p.kind,
+                  author: p.author?.login ?? "?",
+                  at: p.at,
+                  body: cleanBody(p.body, 1536),
+                };
+
+                if (p.state) post.state = p.state;
+
+                return post;
+              })
             : [],
           threads: outdatedThreads.map((t) => ({
             path: t.path,
@@ -768,14 +823,14 @@ async function resolveHandled(
 
   return {
     content: [{ type: "text", text: out.join("\n") }],
-    structuredContent: prValue({
+    structuredContent: {
       pr: num,
       resolved: resolved.ok.length,
       hidden: hidden.ok.length,
       closed: closedByAgent,
       stillOpen,
       attention,
-    }),
+    },
     details: {
       summary:
         `PR #${num} · resolved ${resolved.ok.length} thread(s) · hid ${hidden.ok.length} item(s)` +
@@ -784,7 +839,7 @@ async function resolveHandled(
         (skipped ? ` · ${skipped} skipped` : ""),
     },
     usage: verdict.usage,
-    ...(failures || skipped ? { isError: true } : {}),
+    isError: failures > 0 || skipped > 0,
   };
 }
 
@@ -888,8 +943,6 @@ const outputSchema = Type.Object({
 });
 
 type PrValue = Static<typeof outputSchema>;
-
-const prValue = (v: PrValue): JsonValue => v as JsonValue;
 
 export default function (pi: ExtensionAPI) {
   const handlesByPr = new Map<string, PrHandles>();
@@ -1004,37 +1057,7 @@ export default function (pi: ExtensionAPI) {
             : "github_pr: comments need owner/repo — pass `repo`.",
         );
 
-      const m = JSON.parse(meta.stdout) as {
-        number: number;
-        title: string;
-        state: string;
-        isDraft: boolean;
-        baseRefName: string;
-        headRefName: string;
-        author: { login: string } | null;
-        body: string;
-        labels: { name: string }[];
-        additions: number;
-        deletions: number;
-        changedFiles: number;
-        url: string;
-        mergeable: string;
-        reviewDecision: string;
-        files: {
-          path: string;
-          additions: number;
-          deletions: number;
-          changeType: string;
-        }[];
-        statusCheckRollup:
-          | {
-              name?: string;
-              context?: string;
-              conclusion?: string;
-              state?: string;
-            }[]
-          | null;
-      };
+      const m = Value.Parse(PrView, JSON.parse(meta.stdout));
 
       const out: string[] = [];
       const value: PrValue = { pr: m.number, url: m.url, state: m.state };
@@ -1175,7 +1198,12 @@ export default function (pi: ExtensionAPI) {
             }));
 
           nThreads = threads.length;
-          value.threads = threads.map(({ thread: _, ...t }) => t);
+          value.threads = threads.map(({ handle, path, line, comments }) => ({
+            handle,
+            path,
+            line,
+            comments,
+          }));
 
           if (threads.length) {
             out.push(`\n## Review comments (unresolved)`);
@@ -1243,7 +1271,7 @@ export default function (pi: ExtensionAPI) {
               : report.content,
           },
         ],
-        structuredContent: prValue(value),
+        structuredContent: value,
         details: {
           summary: `PR #${m.number} · ${[
             m.state.toLowerCase(),

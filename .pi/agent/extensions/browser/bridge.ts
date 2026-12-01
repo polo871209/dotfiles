@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 
 export interface Llm {
   model: string;
@@ -11,15 +13,22 @@ export interface Llm {
   oauth: boolean;
 }
 
-export interface Outcome {
-  status: "done" | "blocked" | "error";
-  reason?: string;
-  result?: string;
-  url: string;
-  title: string;
-}
+const OutcomeFields = {
+  status: Type.Union([Type.Literal("done"), Type.Literal("blocked"), Type.Literal("error")]),
+  reason: Type.Optional(Type.String()),
+  result: Type.Optional(Type.String()),
+  url: Type.String(),
+  title: Type.String(),
+};
 
-type Event = { type: "step"; text: string } | ({ type: "result" } & Outcome);
+const Outcome = Type.Object(OutcomeFields);
+
+export type Outcome = Static<typeof Outcome>;
+
+const Event = Type.Union([
+  Type.Object({ type: Type.Literal("step"), text: Type.String() }),
+  Type.Object({ type: Type.Literal("result"), ...OutcomeFields }),
+]);
 
 interface Waiter {
   onStep: (text: string) => void;
@@ -35,7 +44,7 @@ export class BrowserUse {
 
   private constructor(private readonly child: ChildProcessWithoutNullStreams) {
     createInterface({ input: child.stdout }).on("line", (line) => {
-      const event = JSON.parse(line) as Event;
+      const event = Value.Parse(Event, JSON.parse(line));
 
       if (event.type === "step") this.waiter?.onStep(event.text);
       else {

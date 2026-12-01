@@ -14,11 +14,14 @@ import {
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { Type, type Static } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { formatDuration } from "../shared/format";
+import type { Json } from "../shared/json";
 import { surviveReload } from "../shared/reload";
 import { rexDoArgs } from "../shared/rex";
 import { customEntries, isCustom } from "../shared/session";
+import { rewriteStdout } from "../shared/stdout";
 import { WORKING_FRAME_MS, workingFrames } from "../shared/working-indicator";
 
 interface AgentConfig {
@@ -46,12 +49,14 @@ const THINKING_LEVELS: Record<ThinkingLevel, true> = {
 const isThinkingLevel = (value: unknown): value is ThinkingLevel =>
   typeof value === "string" && Object.hasOwn(THINKING_LEVELS, value);
 
-interface Activity {
-  callId: string;
-  tool: string;
-  summary: string;
-  since: number;
-}
+const Activity = Type.Object({
+  callId: Type.String(),
+  tool: Type.String(),
+  summary: Type.String(),
+  since: Type.Number(),
+});
+
+type Activity = Static<typeof Activity>;
 
 interface Progress {
   id?: string;
@@ -94,19 +99,18 @@ interface Notice {
   stall?: string;
 }
 
-const delivery = surviveReload(
-  "__piSubagentDelivery",
-  (): {
-    waiting: Map<string, number>;
-    attentionListeners: Set<(runId: string, stall: string) => void>;
-    pending: { kind: Notice["kind"]; record: RunRecord; stall?: string }[];
-    timer?: ReturnType<typeof setTimeout>;
-  } => ({
-    waiting: new Map(),
-    attentionListeners: new Set(),
-    pending: [],
-  }),
-);
+interface Delivery {
+  waiting: Map<string, number>;
+  attentionListeners: Set<(runId: string, stall: string) => void>;
+  pending: { kind: Notice["kind"]; record: RunRecord; stall?: string }[];
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const delivery = surviveReload("__piSubagentDelivery", (): Delivery => ({
+  waiting: new Map(),
+  attentionListeners: new Set(),
+  pending: [],
+}));
 
 const activityFileOf = (resultFile: string) => `${resultFile}.activity`;
 
@@ -131,10 +135,10 @@ const RESULT_ENTRY_TYPE = "subagent-result";
 
 interface ResultEntry {
   id: string;
-  value: unknown;
+  value: JsonValue;
 }
 
-const resultStore = surviveReload("__piSubagentResults", () => new Map<string, unknown>());
+const resultStore = surviveReload("__piSubagentResults", () => new Map<string, JsonValue>());
 
 const RUN_ENTRY_TYPE = "subagent-run";
 
@@ -147,15 +151,16 @@ interface RunEntry {
 
 const interruptedRuns = new Map<string, RunEntry>();
 
-const sink = surviveReload(
-  "__piSubagentSink",
-  (): {
-    sessionId?: string;
-    append?: (type: string, data: unknown) => void;
-    notify?: (content: string, notices: Notice[], triggerTurn: boolean) => void;
-    userAborted?: boolean;
-  } => ({}),
-);
+type PersistedEntry = ResultEntry | RunEntry;
+
+interface Sink {
+  sessionId?: string;
+  append?: (type: string, data: PersistedEntry) => void;
+  notify?: (content: string, notices: Notice[], triggerTurn: boolean) => void;
+  userAborted?: boolean;
+}
+
+const sink = surviveReload("__piSubagentSink", (): Sink => ({}));
 
 const isWaitedOn = (runId: string) => (delivery.waiting.get(runId) ?? 0) > 0;
 
@@ -194,7 +199,7 @@ function flushNotices(): void {
       pending.map(({ kind, record, stall }) => ({
         kind,
         progress: { ...record.progress },
-        ...(stall ? { stall } : {}),
+        stall,
       })),
       !sink.userAborted,
     );
@@ -217,7 +222,7 @@ function reportStall(record: RunRecord, activity: Activity): void {
   queueNotice("stall", record, stall);
 }
 
-function persist(sessionId: string, type: string, data: unknown): void {
+function persist(sessionId: string, type: string, data: PersistedEntry): void {
   if (sink.sessionId !== sessionId) return;
 
   try {
@@ -225,7 +230,7 @@ function persist(sessionId: string, type: string, data: unknown): void {
   } catch {}
 }
 
-let persistResult: ((id: string, value: unknown) => void) | undefined;
+let persistResult: ((id: string, value: JsonValue) => void) | undefined;
 
 function hydrateResultStore(entries: readonly SessionEntry[]): void {
   for (const entry of customEntries<ResultEntry>(entries, RESULT_ENTRY_TYPE)) {
@@ -277,8 +282,8 @@ function capReturnedOutput(text: string, id: string): string {
   return `${shown}\n\n[output cut at line ${shownLines} of ${text.split("\n").length}. The full ${Math.ceil(bytes / 1024)} KB is at ${file}. Read it with offset ${shownLines + 1} for the rest.]`;
 }
 
-function extractResultBlock(text: string, id: string): { text: string; captured: boolean } {
-  let hit: { value: unknown; index: number } | undefined;
+function extractResultBlock(text: string, id: string) {
+  let hit: { value: JsonValue; index: number } | undefined;
 
   for (const m of text.matchAll(/```result-json\s*\n([\s\S]*?)\n```/g)) {
     try {
@@ -293,13 +298,12 @@ function extractResultBlock(text: string, id: string): { text: string; captured:
   return { text: text.slice(0, hit.index).trimEnd(), captured: true };
 }
 
-function getByPath(obj: unknown, path: string | undefined): unknown {
-  if (!path) return obj;
-  let cur = obj;
+function getByPath(value: JsonValue | undefined, path: string | undefined) {
+  let cur = value;
 
-  for (const key of path.split(".").filter(Boolean)) {
-    if (cur == null || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[key];
+  for (const key of (path ?? "").split(".").filter(Boolean)) {
+    if (cur === null || !(cur instanceof Object)) return undefined;
+    cur = cur instanceof Array ? cur[Number(key)] : cur[key];
   }
 
   return cur;
@@ -310,23 +314,24 @@ const RunValueSchema = Type.Object({
   agent: Type.String(),
   status: Type.Enum(["running", "done", "failed"]),
   output: Type.String(),
-  result: Type.Optional(Type.Unknown({ description: "Parsed result-json block, when present" })),
+  result: Type.Optional(
+    Type.Unsafe<JsonValue>(Type.Unknown({ description: "Parsed result-json block, when present" })),
+  ),
   error: Type.Optional(Type.String()),
 });
 
-function runValue(p: Progress, fieldPath?: string): Static<typeof RunValueSchema> & JsonValue {
-  const id = p.id ?? "";
+type RunValue = Static<typeof RunValueSchema>;
 
-  return {
-    id,
-    agent: p.agent,
-    status: p.status,
-    output: p.output,
-    ...(resultStore.has(id)
-      ? { result: getByPath(resultStore.get(id), fieldPath) as JsonValue }
-      : {}),
-    ...(p.error ? { error: p.error } : {}),
-  };
+function runValue(p: Progress, fieldPath?: string): RunValue {
+  const id = p.id ?? "";
+  const value: RunValue = { id, agent: p.agent, status: p.status, output: p.output };
+  const stored = resultStore.get(id);
+
+  if (stored !== undefined) value.result = getByPath(stored, fieldPath);
+
+  if (p.error) value.error = p.error;
+
+  return value;
 }
 
 const ManageValueSchema = Type.Object({
@@ -338,7 +343,7 @@ const ManageValueSchema = Type.Object({
   runs: Type.Array(RunValueSchema),
 });
 
-const manageValue = (v: Static<typeof ManageValueSchema>): JsonValue => v as JsonValue;
+const manageValue = (v: Static<typeof ManageValueSchema>): JsonValue => v;
 
 const AGENTS_DIR = path.join(getAgentDir(), "agents");
 const MAX_OUTPUT_BYTES = 8 * 1024;
@@ -347,10 +352,11 @@ const DEFAULT_WAIT_TIMEOUT_MS = DEFAULT_MAX_DURATION_MS + 60_000;
 
 const REX_SCRIPT = path.join(import.meta.dirname, "rex.lua");
 
-function rexScript<T>(
-  args: Record<string, unknown>,
+function rexScript<S extends TSchema>(
+  args: Json,
+  schema: S,
   options: { signal?: AbortSignal } = {},
-): Promise<T> {
+): Promise<Static<S>> {
   return new Promise((resolve, reject) => {
     const child = spawn("rex", rexDoArgs(REX_SCRIPT, args), {
       signal: options.signal,
@@ -374,8 +380,9 @@ function rexScript<T>(
     });
     child.on("error", reject);
     child.on("close", (code) => {
-      if (code === 0) resolve(result as T);
-      else reject(new Error(stderr.trim() || `rex do exited with ${code}`));
+      if (code !== 0) reject(new Error(stderr.trim() || `rex do exited with ${code}`));
+      else if (Value.Check(schema, result)) resolve(result);
+      else reject(new Error(`rex do printed an unexpected result: ${JSON.stringify(result)}`));
     });
   });
 }
@@ -393,15 +400,27 @@ function withPanelLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 const closePanes = (blockIds: string[], files: string[] = []) =>
-  withPanelLock(() => rexScript({ op: "close", block_ids: blockIds, files })).catch(
+  withPanelLock(() => rexScript({ op: "close", block_ids: blockIds, files }, Type.Unknown())).catch(
     () => undefined,
   );
 
-const listField = (value: unknown): string[] =>
-  (typeof value === "string" ? value : "")
+const listField = (value: string | undefined): string[] =>
+  (value ?? "")
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+
+const AgentIdentity = Type.Object({ name: Type.String(), description: Type.String() });
+
+const AgentFrontmatter = Type.Object({
+  name: Type.String(),
+  description: Type.String(),
+  hidden: Type.Optional(Type.Boolean()),
+  tools: Type.Optional(Type.String()),
+  packs: Type.Optional(Type.String()),
+  model: Type.Optional(Type.String()),
+  thinking: Type.Optional(Type.String()),
+});
 
 function loadAgents(): AgentConfig[] {
   if (!fs.existsSync(AGENTS_DIR)) return [];
@@ -417,16 +436,17 @@ function loadAgents(): AgentConfig[] {
       continue;
     }
 
-    const { frontmatter, body } = parseFrontmatter<
-      Record<string, string | boolean | undefined> & { hidden?: boolean }
-    >(content);
+    const { frontmatter, body } = parseFrontmatter(content);
 
-    if (typeof frontmatter.name !== "string" || typeof frontmatter.description !== "string")
-      continue;
+    if (!Value.Check(AgentIdentity, frontmatter)) continue;
+
+    if (!Value.Check(AgentFrontmatter, frontmatter)) {
+      const [error] = Value.Errors(AgentFrontmatter, frontmatter);
+
+      throw new Error(`${entry}: ${error?.instancePath.slice(1)} ${error?.message}`);
+    }
+
     const { model, thinking } = frontmatter;
-
-    if (model !== undefined && typeof model !== "string")
-      throw new Error(`${entry}: model must be a string`);
 
     if (thinking !== undefined && !isThinkingLevel(thinking))
       throw new Error(
@@ -647,15 +667,25 @@ const runPayload = (id: string, transcript: string, fieldPath?: string): string 
 
 const transcriptOf = (r: RunRecord): string => r.progress.output || r.progress.error || "";
 
-type WatchOutcome = {
-  state: "done" | "error" | "blocked" | "timeout" | "closed";
-  msg?: string;
-  output?: string;
-};
+const WatchOutcome = Type.Object({
+  state: Type.Union([
+    Type.Literal("done"),
+    Type.Literal("error"),
+    Type.Literal("blocked"),
+    Type.Literal("timeout"),
+    Type.Literal("closed"),
+  ]),
+  msg: Type.Optional(Type.String()),
+  output: Type.Optional(Type.String()),
+});
+
+type WatchOutcome = Static<typeof WatchOutcome>;
 
 function readActivity(file: string): Activity | undefined {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf-8")) as Activity;
+    const activity = JSON.parse(fs.readFileSync(file, "utf-8"));
+
+    return Value.Check(Activity, activity) ? activity : undefined;
   } catch {
     return undefined;
   }
@@ -736,12 +766,10 @@ async function runInRex(
 
   try {
     ({ block_id: blockId } = await withPanelLock(() =>
-      rexScript<{ block_id: string }>({
-        op: "open",
-        label: target,
-        cwd,
-        command,
-      }),
+      rexScript(
+        { op: "open", label: target, cwd, command },
+        Type.Object({ block_id: Type.String() }),
+      ),
     ));
   } catch (err) {
     return fail(`failed — could not open a Rex pane: ${String(err)}`);
@@ -764,13 +792,14 @@ async function runInRex(
   let outcome: WatchOutcome;
 
   try {
-    outcome = await rexScript<WatchOutcome>(
+    outcome = await rexScript(
       {
         op: "watch",
         block_id: blockId,
         result_file: resultFile,
         timeout: DEFAULT_MAX_DURATION_MS / 1000,
       },
+      WatchOutcome,
       { signal },
     );
   } catch (err) {
@@ -833,14 +862,19 @@ async function runInRex(
   };
 }
 
-const describeCall = (args: unknown): string => {
-  if (!args || typeof args !== "object") return "";
+const CallSubject = Type.Partial(
+  Type.Object({
+    command: Type.String(),
+    path: Type.String(),
+    pattern: Type.String(),
+    query: Type.String(),
+    url: Type.String(),
+  }),
+);
 
-  for (const key of ["command", "path", "pattern", "query", "url"]) {
-    const value = (args as Record<string, unknown>)[key];
-
-    if (typeof value === "string" && value.trim())
-      return value.trim().split("\n", 1)[0]!.slice(0, 80);
+const describeCall = (args: Static<typeof CallSubject>): string => {
+  for (const value of [args.command, args.path, args.pattern, args.query, args.url]) {
+    if (value?.trim()) return value.trim().split("\n", 1)[0]!.slice(0, 80);
   }
 
   return "";
@@ -875,7 +909,7 @@ function registerChildReporter(pi: ExtensionAPI): void {
     openCalls.set(event.toolCallId, {
       callId: event.toolCallId,
       tool: event.toolName,
-      summary: describeCall(event.args),
+      summary: Value.Check(CallSubject, event.args) ? describeCall(event.args) : "",
       since: Date.now(),
     });
     writeActivity();
@@ -910,15 +944,17 @@ function registerChildReporter(pi: ExtensionAPI): void {
   });
 }
 
+const ESC = "\x1b";
+
 function hideRunStateFromRex(): void {
-  const write = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: unknown, ...rest: unknown[]) =>
-    (write as (...args: unknown[]) => boolean)(
-      typeof chunk === "string"
-        ? chunk.replace(/\x1b\]7501;state=(?:idle|working|done|error)\b/g, "\x1b]7501;state=clear")
-        : chunk,
-      ...rest,
-    )) as typeof process.stdout.write;
+  rewriteStdout((chunk) =>
+    chunk
+      .split(ESC)
+      .map((part) =>
+        part.replace(/^\]7501;state=(?:idle|working|done|error)\b/, "]7501;state=clear"),
+      )
+      .join(ESC),
+  );
 }
 
 export default function (pi: ExtensionAPI) {
@@ -1181,7 +1217,7 @@ export default function (pi: ExtensionAPI) {
             id: target,
             agent: agent.name,
             status: progress.status,
-            ...(progress.error ? { error: progress.error } : {}),
+            error: progress.error,
           } satisfies RunEntry),
         )
         .then(() => {
@@ -1478,11 +1514,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       try {
-        await rexScript({
-          op: "steer",
-          block_id: record.blockId,
-          text: message,
-        });
+        await rexScript({ op: "steer", block_id: record.blockId, text: message }, Type.Unknown());
       } catch (err) {
         return fail(`subagent_manage: Rex could not paste into run "${id}": ${String(err)}`);
       }

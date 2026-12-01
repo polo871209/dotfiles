@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { lookup as dnsLookup } from "node:dns/promises";
 import {
   existsSync,
@@ -28,9 +28,11 @@ import { Text } from "@earendil-works/pi-tui";
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import TurndownService from "turndown";
-import { Type } from "typebox";
+import { Type, type Static, type TSchema } from "typebox";
+import { Value } from "typebox/value";
 import { extractText, getDocumentProxy, getMeta } from "unpdf";
 import { errorMessage } from "./shared/error";
+import type { Json } from "./shared/json";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
 const EXA_TEXT_CHARS = 1_500;
@@ -65,7 +67,7 @@ async function mapLimit<T, R>(
   limit: number,
   fn: (item: T, index: number) => Promise<R>,
 ): Promise<R[]> {
-  const results: R[] = new Array(items.length);
+  const results: R[] = [];
   let next = 0;
 
   async function worker() {
@@ -296,11 +298,62 @@ class RetryableSearchError extends Error {}
 
 type FetchMode = "readable" | "raw";
 
+const McpPayload = Type.Object({
+  result: Type.Optional(
+    Type.Object({
+      content: Type.Optional(
+        Type.Array(
+          Type.Object({ type: Type.Optional(Type.String()), text: Type.Optional(Type.String()) }),
+        ),
+      ),
+      isError: Type.Optional(Type.Boolean()),
+    }),
+  ),
+  error: Type.Optional(Type.Object({ message: Type.Optional(Type.String()) })),
+});
+
+type McpPayload = Static<typeof McpPayload>;
+
+const parseResults = <S extends TSchema>(text: string, schema: S, label: string): Static<S> => {
+  const parsed = JSON.parse(text);
+
+  if (!Value.Check(schema, parsed)) throw new Error(`${label} returned an unexpected response`);
+
+  return parsed;
+};
+
+const ExaResults = Type.Object({
+  results: Type.Optional(
+    Type.Array(
+      Type.Object({
+        url: Type.Optional(Type.String()),
+        title: Type.Optional(Type.String()),
+        text: Type.Optional(Type.String()),
+        highlights: Type.Optional(Type.Array(Type.String())),
+        publishedDate: Type.Optional(Type.String()),
+      }),
+    ),
+  ),
+});
+
+const ParallelResults = Type.Object({
+  results: Type.Optional(
+    Type.Array(
+      Type.Object({
+        url: Type.Optional(Type.String()),
+        title: Type.Optional(Type.String()),
+        excerpts: Type.Optional(Type.Array(Type.String())),
+        publish_date: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+      }),
+    ),
+  ),
+});
+
 async function callMcpTool(
   endpoint: string,
   label: string,
   name: string,
-  args: Record<string, unknown>,
+  args: Json,
   signal?: AbortSignal,
 ): Promise<string> {
   const res = await fetch(endpoint, {
@@ -327,13 +380,7 @@ async function callMcpTool(
 
   const body = await res.text();
 
-  let payload: {
-    result?: {
-      content?: Array<{ type?: string; text?: string }>;
-      isError?: boolean;
-    };
-    error?: { message?: string };
-  } | null = null;
+  let payload: McpPayload | undefined;
 
   for (const line of body.split("\n")) {
     if (!line.startsWith("data:")) continue;
@@ -341,7 +388,7 @@ async function callMcpTool(
     try {
       const candidate = JSON.parse(line.slice(5).trim());
 
-      if (candidate?.result || candidate?.error) {
+      if (Value.Check(McpPayload, candidate) && (candidate.result || candidate.error)) {
         payload = candidate;
         break;
       }
@@ -350,7 +397,9 @@ async function callMcpTool(
 
   if (!payload) {
     try {
-      payload = JSON.parse(body);
+      const candidate = JSON.parse(body);
+
+      if (Value.Check(McpPayload, candidate)) payload = candidate;
     } catch {}
   }
 
@@ -377,50 +426,57 @@ function requireResults(results: SearchResult[], label: string): SearchResult[] 
 }
 
 // Exa's public MCP endpoint exposes the advanced tool only when the query string asks for it.
+type ExaAdvancedArgs = {
+  query: string;
+  numResults: number;
+  type: "auto";
+  textMaxCharacters: number;
+  enableHighlights: boolean;
+  highlightsMaxCharacters: number;
+  includeDomains?: string[];
+  excludeDomains?: string[];
+  startPublishedDate?: string;
+};
+
 async function exaAdvancedSearch(
   query: string,
   numResults: number,
   filters: SearchFilters,
   signal?: AbortSignal,
 ): Promise<SearchResult[]> {
-  const results = (
-    (
-      JSON.parse(
-        await callMcpTool(
-          `${EXA_MCP_URL}?tools=web_search_advanced_exa`,
-          "Exa",
-          "web_search_advanced_exa",
-          {
-            query,
-            numResults,
-            type: "auto",
-            textMaxCharacters: EXA_TEXT_CHARS,
-            enableHighlights: true,
-            highlightsMaxCharacters: 500,
-            ...(filters.include.length ? { includeDomains: filters.include } : {}),
-            ...(filters.exclude.length ? { excludeDomains: filters.exclude } : {}),
-            ...(filters.since ? { startPublishedDate: filters.since } : {}),
-          },
-          signal,
-        ),
-      ) as {
-        results?: Array<{
-          url?: string;
-          title?: string;
-          text?: string;
-          highlights?: string[];
-          publishedDate?: string;
-        }>;
-      }
-    ).results ?? []
-  )
+  const args: ExaAdvancedArgs = {
+    query,
+    numResults,
+    type: "auto",
+    textMaxCharacters: EXA_TEXT_CHARS,
+    enableHighlights: true,
+    highlightsMaxCharacters: 500,
+  };
+
+  if (filters.include.length) args.includeDomains = filters.include;
+
+  if (filters.exclude.length) args.excludeDomains = filters.exclude;
+
+  if (filters.since) args.startPublishedDate = filters.since;
+
+  const response = parseResults(
+    await callMcpTool(
+      `${EXA_MCP_URL}?tools=web_search_advanced_exa`,
+      "Exa",
+      "web_search_advanced_exa",
+      args,
+      signal,
+    ),
+    ExaResults,
+    "Exa search",
+  );
+
+  const results = (response.results ?? [])
     .map((r): SearchResult => ({
       title: r.title?.trim() ?? "",
       url: r.url?.trim() ?? "",
       published: isoDate(r.publishedDate),
-      content: ((Array.isArray(r.highlights) ? r.highlights.join(" … ") : "") || (r.text ?? ""))
-        .trim()
-        .slice(0, EXA_TEXT_CHARS),
+      content: (r.highlights?.join(" … ") || (r.text ?? "")).trim().slice(0, EXA_TEXT_CHARS),
     }))
     .filter((r) => r.url);
 
@@ -479,37 +535,24 @@ async function parallelSearch(
   filters: SearchFilters,
   signal?: AbortSignal,
 ): Promise<SearchResult[]> {
-  const results = (
-    (
-      JSON.parse(
-        await callMcpTool(
-          "https://search.parallel.ai/mcp",
-          "Parallel",
-          "web_search",
-          {
-            objective: query,
-            search_queries: [withSiteOperators(query, filters)],
-          },
-          signal,
-        ),
-      ) as {
-        results?: Array<{
-          url?: string;
-          title?: string;
-          excerpts?: string[];
-          publish_date?: string;
-        }>;
-      }
-    ).results ?? []
-  )
+  const response = parseResults(
+    await callMcpTool(
+      "https://search.parallel.ai/mcp",
+      "Parallel",
+      "web_search",
+      { objective: query, search_queries: [withSiteOperators(query, filters)] },
+      signal,
+    ),
+    ParallelResults,
+    "Parallel search",
+  );
+
+  const results = (response.results ?? [])
     .map((r): SearchResult => ({
       title: r.title?.trim() ?? "",
       url: r.url?.trim() ?? "",
-      published: isoDate(r.publish_date),
-      content: (Array.isArray(r.excerpts) ? r.excerpts : [])
-        .join("\n")
-        .trim()
-        .slice(0, EXA_TEXT_CHARS),
+      published: isoDate(r.publish_date ?? undefined),
+      content: (r.excerpts ?? []).join("\n").trim().slice(0, EXA_TEXT_CHARS),
     }))
     .filter((r) => r.url)
     .slice(0, numResults);
@@ -599,13 +642,13 @@ async function duckDuckGoRequest(
   return results;
 }
 
-function dedupKey(raw: string): { page: string; query: string } {
+function dedupKey(raw: string) {
   try {
     const url = new URL(raw);
 
-    for (const key of [...url.searchParams.keys()]) {
-      if (/^(utm_|gclid|fbclid|mc_|ref$|source$)/i.test(key)) url.searchParams.delete(key);
-    }
+    url.search = new URLSearchParams(
+      [...url.searchParams].filter(([key]) => !/^(utm_|gclid|fbclid|mc_|ref$|source$)/i.test(key)),
+    ).toString();
 
     return {
       page: `${url.hostname.replace(/^www\./i, "").toLowerCase()}${url.pathname.replace(/\/+$/, "")}`,
@@ -638,14 +681,14 @@ function dedupResults(results: SearchResult[]): SearchResult[] {
   });
 }
 
-function isTransient(err: unknown): boolean {
+function isTransient(err: Error): boolean {
   if (err instanceof RetryableSearchError) return true;
-  const message = errorMessage(err).toLowerCase();
+  const message = err.message.toLowerCase();
 
   return (
     message.includes("fetch failed") ||
     message.includes("terminated") ||
-    (err as Error)?.name === "TimeoutError" ||
+    err.name === "TimeoutError" ||
     message.includes("socket")
   );
 }
@@ -676,7 +719,7 @@ async function runSearch(
       } catch (err) {
         if (signal?.aborted) throw err;
 
-        if (index === 0 && attempt === 0 && isTransient(err)) {
+        if (index === 0 && attempt === 0 && err instanceof Error && isTransient(err)) {
           await sleep(500 + Math.floor(Math.random() * 250));
           continue;
         }
@@ -703,18 +746,12 @@ async function findRanker(
 }
 
 function addUsage(a: Usage, b: Usage): Usage {
-  return {
+  const sum: Usage = {
     input: a.input + b.input,
     output: a.output + b.output,
     cacheRead: a.cacheRead + b.cacheRead,
     cacheWrite: a.cacheWrite + b.cacheWrite,
     totalTokens: a.totalTokens + b.totalTokens,
-    ...(a.cacheWrite1h !== undefined || b.cacheWrite1h !== undefined
-      ? { cacheWrite1h: (a.cacheWrite1h ?? 0) + (b.cacheWrite1h ?? 0) }
-      : {}),
-    ...(a.reasoning !== undefined || b.reasoning !== undefined
-      ? { reasoning: (a.reasoning ?? 0) + (b.reasoning ?? 0) }
-      : {}),
     cost: {
       input: a.cost.input + b.cost.input,
       output: a.cost.output + b.cost.output,
@@ -723,6 +760,14 @@ function addUsage(a: Usage, b: Usage): Usage {
       total: a.cost.total + b.cost.total,
     },
   };
+
+  if (a.cacheWrite1h !== undefined || b.cacheWrite1h !== undefined)
+    sum.cacheWrite1h = (a.cacheWrite1h ?? 0) + (b.cacheWrite1h ?? 0);
+
+  if (a.reasoning !== undefined || b.reasoning !== undefined)
+    sum.reasoning = (a.reasoning ?? 0) + (b.reasoning ?? 0);
+
+  return sum;
 }
 
 async function scoreCandidates(
@@ -848,9 +893,7 @@ async function pdfToMarkdown(
     const content = text.map((page, i) => `## Page ${i + 1}\n\n${page.trim()}`).join("\n\n");
 
     const title =
-      typeof info?.Title === "string" && info.Title.trim()
-        ? info.Title.trim()
-        : decodeURIComponent(new URL(url).pathname.split("/").pop() || url);
+      info.Title?.trim() || decodeURIComponent(new URL(url).pathname.split("/").pop() || url);
 
     return { title, content };
   } finally {
@@ -858,15 +901,7 @@ async function pdfToMarkdown(
   }
 }
 
-function sliceWithContinuation(
-  content: string,
-  offset: number,
-): {
-  text: string;
-  truncated: boolean;
-  nextOffset: number;
-  totalChars: number;
-} {
+function sliceWithContinuation(content: string, offset: number) {
   const totalChars = content.length;
   const start = Math.min(Math.max(offset, 0), totalChars);
   let end = Math.min(start + 15_000, totalChars);
@@ -889,7 +924,7 @@ function sliceWithContinuation(
 }
 
 function findPassages(content: string, needles: string[]): string {
-  const terms = [...new Set(needles.map((n) => n.trim()).filter(Boolean))];
+  const terms = [...new Set(needles.flatMap((n) => n.trim() || []))];
   const lower = content.toLowerCase();
   const hits: Array<{ start: number; end: number; term: number }> = [];
   terms.forEach((term, t) => {
@@ -939,8 +974,8 @@ function findPassages(content: string, needles: string[]): string {
   }
 
   return [
-    ...passages
-      .filter((p) => shown.has(p))
+    ...[...shown]
+      .sort((a, b) => a.start - b.start)
       .map(
         (p, i) =>
           `[${i + 1}] ${p.start > 0 ? "\u2026" : ""}${content.slice(p.start, p.end).trim()}${p.end < content.length ? "\u2026" : ""}`,
@@ -1051,11 +1086,11 @@ async function fetchReadable(
   }
 
   const { document } = parseHTML(text);
-  absolutizeUrls(document as unknown as Document, finalUrl);
+  absolutizeUrls(document, finalUrl);
   const documentTitle = document.querySelector("title")?.textContent?.trim() ?? "";
   // Readability mutates the document it parses, so the fallback works on a
   // second parse of the original HTML.
-  const article = new Readability(document as unknown as Document).parse();
+  const article = new Readability(document).parse();
   const markdown = article ? turndown.turndown(article.content ?? "") : "";
 
   if (markdown.trim()) {
@@ -1063,8 +1098,8 @@ async function fetchReadable(
   }
 
   const { document: raw } = parseHTML(text);
-  absolutizeUrls(raw as unknown as Document, finalUrl);
-  const fallback = extractFallbackContent(raw as unknown as Document);
+  absolutizeUrls(raw, finalUrl);
+  const fallback = extractFallbackContent(raw);
 
   if (!fallback) throw new Error("Could not extract readable content from page");
 
@@ -1107,6 +1142,15 @@ function parseYouTubeVideoId(rawUrl: string): string | null {
   return null;
 }
 
+class CommandError extends Error {
+  constructor(
+    message: string,
+    readonly code: ExecFileException["code"],
+  ) {
+    super(message);
+  }
+}
+
 function execCapture(
   file: string,
   args: string[],
@@ -1126,12 +1170,12 @@ function execCapture(
             .filter(Boolean)
             .pop();
 
-          const failure = new Error(
-            detail ? `${file}: ${detail}` : `${file} failed: ${err.message}`,
-          ) as NodeJS.ErrnoException;
-
-          failure.code = (err as NodeJS.ErrnoException).code;
-          reject(failure);
+          reject(
+            new CommandError(
+              detail ? `${file}: ${detail}` : `${file} failed: ${err.message}`,
+              err.code,
+            ),
+          );
 
           return;
         }
@@ -1233,17 +1277,17 @@ async function fallbackSubLang(videoId: string, signal?: AbortSignal): Promise<s
   let bucket: string[] | null = null;
 
   for (const line of stdout.split(/\r?\n/)) {
-    if (/^\[info\] Available automatic captions/.test(line)) {
+    if (line.startsWith("[info] Available automatic captions")) {
       bucket = automatic;
       continue;
     }
 
-    if (/^\[info\] Available subtitles/.test(line)) {
+    if (line.startsWith("[info] Available subtitles")) {
       bucket = manual;
       continue;
     }
 
-    if (/^\[/.test(line)) {
+    if (line.startsWith("[")) {
       bucket = null;
       continue;
     }
@@ -1263,13 +1307,21 @@ async function fallbackSubLang(videoId: string, signal?: AbortSignal): Promise<s
   );
 }
 
-function readVideoMetadata(dir: string): Record<string, unknown> {
+const VideoInfo = Type.Object({
+  title: Type.Optional(Type.String()),
+  channel: Type.Optional(Type.String()),
+  duration_string: Type.Optional(Type.String()),
+});
+
+function readVideoMetadata(dir: string): Static<typeof VideoInfo> {
   const infoFile = readdirSync(dir).find((f) => f.endsWith(".info.json"));
 
   if (!infoFile) return {};
 
   try {
-    return JSON.parse(readFileSync(join(dir, infoFile), "utf-8"));
+    const info = JSON.parse(readFileSync(join(dir, infoFile), "utf-8"));
+
+    return Value.Check(VideoInfo, info) ? info : {};
   } catch {
     return {};
   }
@@ -1300,10 +1352,10 @@ async function fetchYouTubeTranscript(
     const info = readVideoMetadata(dir);
 
     return {
-      title: typeof info.title === "string" ? info.title : `YouTube ${videoId}`,
+      title: info.title ?? `YouTube ${videoId}`,
       content: `${[
-        typeof info.channel === "string" ? `Channel: ${info.channel}` : null,
-        typeof info.duration_string === "string" ? `Duration: ${info.duration_string}` : null,
+        info.channel === undefined ? null : `Channel: ${info.channel}`,
+        info.duration_string === undefined ? null : `Duration: ${info.duration_string}`,
         `Transcript language: ${subtitleFile.match(/\.([A-Za-z0-9_-]+)\.vtt$/)?.[1] ?? "unknown"}`,
         "Timestamps removed.",
       ]
@@ -1404,7 +1456,7 @@ function pidAlive(pid: number): boolean {
     return true;
   } catch (err) {
     // EPERM: the pid exists but belongs to another user.
-    return (err as NodeJS.ErrnoException).code === "EPERM";
+    return err instanceof Error && "code" in err && err.code === "EPERM";
   }
 }
 
@@ -1689,6 +1741,29 @@ function parseGitHubIssueUrl(rawUrl: string): GitHubIssueRef | null {
   return { owner, repo: repo.replace(/\.git$/, ""), number };
 }
 
+const GitHubUser = Type.Union([Type.Object({ login: Type.String() }), Type.Null()]);
+
+const GitHubIssue = Type.Object({
+  number: Type.Number(),
+  title: Type.String(),
+  state: Type.String(),
+  state_reason: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  user: GitHubUser,
+  labels: Type.Array(Type.Object({ name: Type.String() })),
+  created_at: Type.String(),
+  comments: Type.Number(),
+  body: Type.Union([Type.String(), Type.Null()]),
+  pull_request: Type.Optional(Type.Object({})),
+});
+
+const GitHubComments = Type.Array(
+  Type.Object({
+    user: GitHubUser,
+    created_at: Type.String(),
+    body: Type.Union([Type.String(), Type.Null()]),
+  }),
+);
+
 async function fetchGitHubIssue(
   ref: GitHubIssueRef,
   signal?: AbortSignal,
@@ -1696,35 +1771,20 @@ async function fetchGitHubIssue(
   const base = `repos/${ref.owner}/${ref.repo}/issues/${ref.number}`;
   const { stdout } = await execCapture("gh", ["api", base], GH_TIMEOUT_MS, signal);
 
-  const issue = JSON.parse(stdout) as {
-    number: number;
-    title: string;
-    state: string;
-    state_reason?: string | null;
-    user?: { login?: string };
-    labels?: Array<{ name?: string }>;
-    created_at?: string;
-    comments?: number;
-    body?: string | null;
-    pull_request?: unknown;
-  };
-
-  const labels = (issue.labels ?? [])
-    .map((l) => l.name)
-    .filter(Boolean)
-    .join(", ");
+  const issue = parseResults(stdout, GitHubIssue, "GitHub");
+  const labels = issue.labels.map((l) => l.name).join(", ");
 
   const lines = [
     `${issue.pull_request ? "Pull request" : "Issue"} ${ref.owner}/${ref.repo}#${issue.number}: ${issue.title}`,
     `State: ${issue.state}${issue.state_reason ? ` (${issue.state_reason})` : ""}`,
     `Author: ${issue.user?.login ?? "unknown"}`,
     labels ? `Labels: ${labels}` : null,
-    issue.created_at ? `Opened: ${issue.created_at}` : null,
+    `Opened: ${issue.created_at}`,
     "",
     issue.body?.trim() || "(no description)",
   ].filter((l) => l !== null);
 
-  if ((issue.comments ?? 0) > 0) {
+  if (issue.comments > 0) {
     const { stdout: commentsJson } = await execCapture(
       "gh",
       ["api", `${base}/comments?per_page=30`],
@@ -1732,24 +1792,20 @@ async function fetchGitHubIssue(
       signal,
     );
 
-    const comments = JSON.parse(commentsJson) as Array<{
-      user?: { login?: string };
-      created_at?: string;
-      body?: string | null;
-    }>;
+    const comments = parseResults(commentsJson, GitHubComments, "GitHub");
 
     for (const comment of comments) {
       const body = (comment.body ?? "").trim();
       lines.push(
         "",
-        `## Comment by ${comment.user?.login ?? "unknown"}${comment.created_at ? ` (${comment.created_at})` : ""}`,
+        `## Comment by ${comment.user?.login ?? "unknown"} (${comment.created_at})`,
         body.length > MAX_ISSUE_COMMENT_CHARS
           ? `${body.slice(0, MAX_ISSUE_COMMENT_CHARS)}\n[comment truncated]`
           : body || "(empty)",
       );
     }
 
-    if ((issue.comments ?? 0) > comments.length) {
+    if (issue.comments > comments.length) {
       lines.push("", `[${issue.comments} comments total, showing first ${comments.length}]`);
     }
   }
@@ -1778,7 +1834,7 @@ async function fetchOne(
     try {
       return await fetchYouTubeTranscript(videoId, signal);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT")
+      if (!(err instanceof CommandError && err.code === "ENOENT"))
         throw new Error(`YouTube transcript failed: ${errorMessage(err)}`);
     }
   }
@@ -1955,6 +2011,22 @@ const fetchParams = Type.Object({
   ),
 });
 
+type QueryOutcome = {
+  query: string;
+  results: SearchResult[];
+  dropped: number;
+  provider: string;
+  error: string | null;
+  usage: Usage | undefined;
+};
+
+type FetchedPage = {
+  url: string;
+  title: string;
+  content: string;
+  error: string | null;
+};
+
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", (event) => {
     if (event.reason === "startup") sweepDeadClones();
@@ -2014,7 +2086,7 @@ export default function (pi: ExtensionAPI) {
       const ranker = await findRanker(ctx);
       const filters = buildFilters(params.domains ?? [], params.recency);
 
-      const queryResults = await mapLimit(queryList, 4, async (query) => {
+      const queryResults = await mapLimit(queryList, 4, async (query): Promise<QueryOutcome> => {
         try {
           const { results, provider } = await runSearch(
             query,
@@ -2038,13 +2110,13 @@ export default function (pi: ExtensionAPI) {
             results: shown,
             dropped: shown.length < numResults ? ranked.dropped : 0,
             provider,
-            error: null as string | null,
+            error: null,
             usage: ranked.usage,
           };
         } catch (err) {
           return {
             query,
-            results: [] as SearchResult[],
+            results: [],
             dropped: 0,
             provider: "none",
             error: errorMessage(err),
@@ -2118,7 +2190,7 @@ export default function (pi: ExtensionAPI) {
         },
         usage: usages.length ? usages.reduce(addUsage) : undefined,
         structuredContent: { queries: structured },
-        ...(queryResults.every((r) => r.error) ? { isError: true } : {}),
+        isError: queryResults.every((r) => r.error),
       };
     },
   });
@@ -2162,7 +2234,7 @@ export default function (pi: ExtensionAPI) {
 
       if (urlList.length === 0) return missingInput("url", "urls");
 
-      const results = await mapLimit(urlList, 3, async (url) => {
+      const results = await mapLimit(urlList, 3, async (url): Promise<FetchedPage> => {
         try {
           const { title, content } = await fetchOneCached(url, signal, params.mode ?? "readable");
 
@@ -2172,7 +2244,7 @@ export default function (pi: ExtensionAPI) {
             content: params.find?.length
               ? findPassages(content, params.find)
               : withContinuationFooter(content, Math.max(Math.floor(params.offset ?? 0), 0), url),
-            error: null as string | null,
+            error: null,
           };
         } catch (err) {
           return { url, title: "", content: "", error: errorMessage(err) };
@@ -2194,7 +2266,7 @@ export default function (pi: ExtensionAPI) {
         ],
         details: { urls: urlList, ok: results.filter((r) => !r.error).length },
         structuredContent: { pages: results },
-        ...(results.every((r) => r.error) ? { isError: true } : {}),
+        isError: results.every((r) => r.error),
       };
     },
   });

@@ -1,3 +1,4 @@
+import { contentText } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "./shared/error";
 import { sideChannelComplete } from "./shared/llm";
@@ -16,7 +17,7 @@ export default function (pi: ExtensionAPI) {
     resultCard(
       "yeet",
       message.details?.ok !== false,
-      message.content as string,
+      contentText(message.content),
       theme,
       opts.outputPad,
     ),
@@ -34,10 +35,7 @@ export default function (pi: ExtensionAPI) {
     );
 
   const failureOutput = (r: { stdout: string; stderr: string }) =>
-    [r.stdout, r.stderr]
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .join("\n") || "(no output)";
+    [r.stdout, r.stderr].flatMap((s) => s.trim() || []).join("\n") || "(no output)";
 
   const commitAndPush = async (
     args: string,

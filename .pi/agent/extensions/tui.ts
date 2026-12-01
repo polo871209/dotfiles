@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import {
   CustomEditor,
   UserMessageComponent,
@@ -20,17 +21,19 @@ import {
   rgbColor,
   styleText,
   truncateToWidth,
+  TuiAltScreen,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import { diagramKind, type MermaidArt, render, type Span } from "lovely-mermaid";
 import { LINK_OPEN, LINK_READY } from "./shared/link";
+import { surviveReload } from "./shared/reload";
 import { HIDE_REST_OF_RUN } from "./shared/transcript";
 import { WORKING_FRAME_MS, workingFrames } from "./shared/working-indicator";
 
 const SGR_RESET = "\x1b[0m";
 
 const colorInputLine = (line: string, theme: PiTheme) => {
-  if (/^(?:\x1b\[[0-9;]*m)*(?:─+|[↑↓]\s*\d+\s*more)(?:\x1b\[[0-9;]*m)*$/.test(line)) return line;
+  if (/^(?:─+|[↑↓]\s*\d+\s*more)$/.test(stripVTControlCharacters(line))) return line;
   const input = theme.getFgAnsi("text");
 
   return `${input}${line.replaceAll(SGR_RESET, `${SGR_RESET}${input}`)}${SGR_RESET}`;
@@ -72,19 +75,41 @@ interface SelectListLike {
   onSelect?: (item: SelectItemLike) => void;
 }
 
-interface EditorWithOverlay {
-  autocompleteState?: unknown;
-  capturesViewportInput: boolean;
-  autocompleteList?: SelectListLike;
-  autocompleteMaxVisible?: number;
-  focused?: boolean;
-  tui: TUI;
-  getTheme?: () => PiTheme;
-  __overlay?: {
-    handle: OverlayHandle | null;
-    comp: DropdownOverlay;
-    opts: OverlayOptions;
-  };
+interface OverlayState {
+  handle: OverlayHandle | null;
+  comp: DropdownOverlay;
+  opts: OverlayOptions;
+}
+
+// The autocomplete fields are TS-private in pi-tui's Editor, so this view reads them by name.
+class EditorWithOverlay {
+  overlay?: OverlayState;
+
+  constructor(private readonly editor: ThemedEditor) {}
+
+  get capturesViewportInput(): boolean {
+    return this.editor.capturesViewportInput;
+  }
+
+  get autocompleteList(): SelectListLike | undefined {
+    return this.editor["autocompleteList"];
+  }
+
+  get autocompleteMaxVisible(): number | undefined {
+    return this.editor["autocompleteMaxVisible"];
+  }
+
+  get focused(): boolean {
+    return this.editor.focused;
+  }
+
+  get tui(): TUI {
+    return this.editor["tui"];
+  }
+
+  getTheme(): PiTheme {
+    return this.editor.getTheme();
+  }
 }
 
 const isAutocompleteOpen = (
@@ -103,11 +128,7 @@ class DropdownOverlay implements Component {
     if (!isAutocompleteOpen(this.editor)) return [];
 
     return this.renderList(this.editor.autocompleteList, width).map((line) =>
-      wrapWithBg(
-        line,
-        width,
-        this.editor.getTheme?.().getBgAnsi("userMessageBg") ?? "\x1b[48;2;60;56;54m",
-      ),
+      wrapWithBg(line, width, this.editor.getTheme().getBgAnsi("userMessageBg")),
     );
   }
 
@@ -121,8 +142,8 @@ class DropdownOverlay implements Component {
       selected === undefined ||
       maxVisible === undefined ||
       !list.theme ||
-      typeof list.renderItem !== "function" ||
-      typeof list.getPrimaryColumnWidth !== "function"
+      !list.renderItem ||
+      !list.getPrimaryColumnWidth
     ) {
       return list.render(width);
     }
@@ -188,7 +209,7 @@ class DropdownOverlay implements Component {
 }
 
 const syncOverlay = (editor: EditorWithOverlay, editorHeight: number) => {
-  let s = editor.__overlay;
+  let s = editor.overlay;
 
   if (!s) {
     s = {
@@ -204,7 +225,7 @@ const syncOverlay = (editor: EditorWithOverlay, editorHeight: number) => {
         visible: () => editor.focused === true && isAutocompleteOpen(editor),
       },
     };
-    editor.__overlay = s;
+    editor.overlay = s;
   }
 
   s.opts.offsetY = -(1 + editorHeight);
@@ -240,6 +261,8 @@ const editorTint = (statuses: ReadonlyMap<string, string>, theme: PiTheme) => {
 };
 
 class ThemedEditor extends CustomEditor {
+  private readonly view = new EditorWithOverlay(this);
+
   constructor(
     tui: TUI,
     editorTheme: EditorTheme,
@@ -260,54 +283,55 @@ class ThemedEditor extends CustomEditor {
 
   render(width: number): string[] {
     if (process.env.PI_IS_SUBAGENT === "1") return [];
-    // autocompleteState is private in pi-tui, hence the cast.
-    const self = this as unknown as EditorWithOverlay;
-    const state = self.autocompleteState;
+    const state = this["autocompleteState"];
     let lines: string[];
 
-    if (state && self.autocompleteList) {
-      self.autocompleteState = null;
+    if (state && this.view.autocompleteList) {
+      this["autocompleteState"] = null;
 
       try {
         lines = super.render(width);
       } finally {
-        self.autocompleteState = state;
+        this["autocompleteState"] = state;
       }
     } else {
       lines = super.render(width);
     }
 
-    syncOverlay(self, lines.length);
+    syncOverlay(this.view, lines.length);
 
     return lines.map((line) => colorInputLine(line, this.getTheme()));
   }
 }
 
-const LINK_ROUTER = Symbol.for("pi.linkRouter");
+interface LinkRouter {
+  emit: (url: string) => void;
+}
 
 // Fullscreen pi-tui opens a clicked OSC 8 link through the TS-private
 // `TuiAltScreen.openUrl`, which has no extension hook. The router survives
-// /reload on the TUI object, so a reload swaps its emitter instead of
-// wrapping openUrl twice.
-interface LinkRouterHost {
-  openUrl?: (url: string) => void;
-  [LINK_ROUTER]?: { emit: (url: string) => void };
-}
+// /reload, so a reload swaps its emitter instead of wrapping openUrl twice.
+const linkRouters = surviveReload(
+  "dotfiles.pi.tui.linkRouters",
+  () => new WeakMap<TUI, LinkRouter>(),
+);
 
 const installLinkRouter = (tui: TUI, pi: ExtensionAPI) => {
-  const host = tui as unknown as LinkRouterHost;
-  const openUrl = host.openUrl;
+  if (!(tui instanceof TuiAltScreen)) return;
+  const openUrl: ((url: string) => void) | undefined = tui["openUrl"];
 
-  if (typeof openUrl !== "function") return;
+  if (!openUrl) return;
   const emit = (url: string) => pi.events.emit(LINK_OPEN, url);
-  const router = host[LINK_ROUTER];
+  const router = linkRouters.get(tui);
 
   if (router) {
     router.emit = emit;
   } else {
-    const created = { emit };
-    host[LINK_ROUTER] = created;
-    host.openUrl = (url) => (url.startsWith("pi-") ? created.emit(url) : openUrl(url));
+    const created: LinkRouter = { emit };
+    linkRouters.set(tui, created);
+    Object.defineProperty(tui, "openUrl", {
+      value: (url: string) => (url.startsWith("pi-") ? created.emit(url) : openUrl(url)),
+    });
   }
 
   pi.events.emit(LINK_READY, undefined);
@@ -323,7 +347,8 @@ const rendersNothing = (component: Component, width: number) =>
 
 // Pi's fullscreen dock keeps 3 rows for the editor (`minSize: 3` in createChatViewport) and has no API to drop them.
 const collapseBlankDockRows = (tui: TUI, editor: Component) => {
-  const root = (tui as unknown as { layoutRoot?: StackEntryLike["component"] }).layoutRoot;
+  if (!(tui instanceof TuiAltScreen)) return;
+  const root: StackEntryLike["component"] | undefined = tui["layoutRoot"];
 
   const dock = root?.entries
     ?.map((entry) => entry.component)

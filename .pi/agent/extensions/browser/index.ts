@@ -170,14 +170,15 @@ export default function (pi: ExtensionAPI) {
       elapsed_ms: Type.Number(),
     }),
     renderCall(args, theme, context) {
-      const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+      const text =
+        context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
+
       text.setText(
         `${theme.fg("toolTitle", theme.bold("browser"))} ${theme.fg("accent", args.goal ?? "")}` +
           theme.fg(
             "dim",
             [args.url, args.profile && `profile ${args.profile}`]
-              .filter(Boolean)
-              .map((part) => ` (${part})`)
+              .flatMap((part) => (part ? ` (${part})` : []))
               .join(""),
           ),
       );

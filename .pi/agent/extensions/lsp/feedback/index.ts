@@ -2,6 +2,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ExtensionAPI, withFileMutationQueue } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { HIDE_REST_OF_RUN } from "../../shared/transcript";
 import { displayPath, formatDiagLine, sortDiagnostics, toAbs } from "../utils";
 import { changeNote } from "./diff";
@@ -89,15 +91,15 @@ const isIgnoredPath = (abs: string, cwd: string): boolean => {
     );
 };
 
-const extractPath = (input: unknown): string | undefined => {
-  if (!input || typeof input !== "object") return;
-
-  for (const k of ["path", "file_path", "filePath", "filename", "file"]) {
-    const v = (input as Record<string, unknown>)[k];
-
-    if (typeof v === "string" && v) return v;
-  }
-};
+const PathInput = Type.Partial(
+  Type.Object({
+    path: Type.String(),
+    file_path: Type.String(),
+    filePath: Type.String(),
+    filename: Type.String(),
+    file: Type.String(),
+  }),
+);
 
 export function registerFeedback(pi: ExtensionAPI): void {
   const touched = new Set<string>();
@@ -155,11 +157,13 @@ export function registerFeedback(pi: ExtensionAPI): void {
   pi.on("tool_result", async (event, ctx) => {
     if (event.isError) return;
 
-    if (!["edit", "write"].includes(event.toolName)) return;
-    const p = extractPath(event.input);
+    if (!["edit", "write"].includes(event.toolName) || !Value.Check(PathInput, event.input)) return;
 
-    if (!p) return;
-    const note = await processFile(toAbs(p, ctx.cwd), ctx.cwd);
+    const { input } = event;
+    const target = input.path || input.file_path || input.filePath || input.filename || input.file;
+
+    if (!target) return;
+    const note = await processFile(toAbs(target, ctx.cwd), ctx.cwd);
 
     if (note) return { content: [...event.content, { type: "text", text: note }] };
   });

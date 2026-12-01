@@ -1,12 +1,21 @@
 import { contentText } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 import { errorMessage } from "./shared/error";
 import { sideChannelComplete } from "./shared/llm";
 import { resultCard, stepsWidget } from "./shared/progress";
 
 const HEX = "/Applications/Hex.app/Contents/MacOS/hex";
 
-type Dictation = { final_text: string; raw_text: string | null };
+const Dictation = Type.Object({
+  final_text: Type.String(),
+  raw_text: Type.Union([Type.String(), Type.Null()]),
+});
+
+type Dictation = Static<typeof Dictation>;
+
+const History = Type.Object({ entries: Type.Array(Dictation) });
 
 type Fix = { term: string; misheard: string[] };
 
@@ -92,9 +101,10 @@ export default function (pi: ExtensionAPI) {
 
     step(0);
 
-    const { entries } = JSON.parse(
-      await hex(signal, "history", "--raw", "--json", "--limit", "10"),
-    ) as { entries: Dictation[] };
+    const { entries } = Value.Parse(
+      History,
+      JSON.parse(await hex(signal, "history", "--raw", "--json", "--limit", "10")),
+    );
 
     const dictations = entries.filter((e) => !isHexCommand(e.final_text)).slice(0, 5);
 

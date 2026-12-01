@@ -1,10 +1,12 @@
 import { basename, isAbsolute, relative } from "node:path";
 import { contentText } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Value } from "typebox/value";
 import { isForkName } from "./shared/fork-name";
 import { sideChannelComplete, sideChannelWithLoader, type SideChannelOpts } from "./shared/llm";
 import { surviveReload } from "./shared/reload";
-import { customEntries } from "./shared/session";
+import { customEntries, PathArguments } from "./shared/session";
+import { rewriteStdout } from "./shared/stdout";
 
 const MAX_WORDS = 5;
 const MAX_CHARS = 40;
@@ -66,42 +68,42 @@ async function finalTitle(
 }
 
 // Pi rewrites the title as "π - name - cwd" after session_start and on every rename.
-const PI_TITLE = /\x1b\]0;\u03c0 - [^\x07]*\x07/g;
+const PI_TITLE_START = "\x1b]0;\u03c0 - ";
+const BEL = "\x07";
 
-const titleSource = surviveReload(
-  "dotfiles.pi.auto-rename.title",
-  (): { current?: () => string } => {
-    replacePiTitle(() => titleSource.current?.());
+const retitle = (chunk: string, title: string) =>
+  chunk
+    .split(BEL)
+    .map((part, i, parts) => {
+      const start = part.indexOf(PI_TITLE_START);
 
-    return {};
-  },
-);
+      return i < parts.length - 1 && start !== -1 ? `${part.slice(0, start)}\x1b]0;${title}` : part;
+    })
+    .join(BEL);
+
+interface TitleSource {
+  current?: () => string;
+}
+
+const titleSource = surviveReload("dotfiles.pi.auto-rename.title", (): TitleSource => {
+  replacePiTitle(() => titleSource.current?.());
+
+  return {};
+});
 
 function replacePiTitle(title: () => string | undefined): void {
-  const write = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: unknown, ...rest: unknown[]) => {
+  rewriteStdout((chunk) => {
     const replacement = title();
 
-    return (write as (...args: unknown[]) => boolean)(
-      typeof chunk === "string" && replacement !== undefined
-        ? chunk.replace(PI_TITLE, () => `\x1b]0;${replacement}\x07`)
-        : chunk,
-      ...rest,
-    );
-  }) as typeof process.stdout.write;
+    return replacement === undefined ? chunk : retitle(chunk, replacement);
+  });
 }
 
 function lastAutoRename(ctx: ExtensionContext): AutoRenameEntry | undefined {
   return customEntries<AutoRenameEntry>(ctx.sessionManager.getBranch(), ENTRY_TYPE).at(-1)?.data;
 }
 
-function sessionDigest(
-  ctx: ExtensionContext,
-  pendingRequest?: string,
-): {
-  text: string;
-  userTurns: number;
-} {
+function sessionDigest(ctx: ExtensionContext, pendingRequest?: string) {
   const requests: string[] = [];
   const edits = new Map<string, number>();
 
@@ -117,10 +119,12 @@ function sessionDigest(
       for (const call of message.content) {
         if (call.type !== "toolCall") continue;
 
-        if (call.name !== "edit" && call.name !== "write") continue;
-        const path = call.arguments.path;
-
-        if (typeof path !== "string") continue;
+        if (
+          (call.name !== "edit" && call.name !== "write") ||
+          !Value.Check(PathArguments, call.arguments)
+        )
+          continue;
+        const { path } = call.arguments;
         const rel = isAbsolute(path) ? relative(ctx.cwd, path) : path;
         const shown = rel.startsWith("..") ? path : rel;
         edits.set(shown, (edits.get(shown) ?? 0) + 1);

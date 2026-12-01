@@ -2,13 +2,17 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { contentText } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
   ExtensionContext,
   MessageRenderer,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 import { errorMessage } from "./shared/error";
+import { PathArguments } from "./shared/session";
 
 // The temp directory keeps the path under the 104-byte macOS socket limit, and
 // macOS clears the sockets that a pi killed with its pane leaves behind.
@@ -25,14 +29,26 @@ function displayPath(filePath: string): string {
   return rel && !rel.startsWith("..") ? rel : filePath;
 }
 
-type FilePayload = {
-  path: string;
-  sline: number;
-  eline: number;
-  ft?: string;
-  content: string;
-  total?: number;
-};
+const FilePayload = Type.Object({
+  path: Type.String(),
+  sline: Type.Number(),
+  eline: Type.Number(),
+  ft: Type.Optional(Type.String()),
+  content: Type.String(),
+  total: Type.Optional(Type.Number()),
+});
+
+type FilePayload = Static<typeof FilePayload>;
+
+const Payload = Type.Object({
+  text: Type.Optional(Type.String()),
+  paste: Type.Optional(Type.String()),
+  file: Type.Optional(FilePayload),
+  mode: Type.Optional(
+    Type.Union([Type.Literal("steer"), Type.Literal("followUp"), Type.Literal("nextTurn")]),
+  ),
+  query: Type.Optional(Type.Literal("last_edit")),
+});
 
 const SNAPSHOT_MESSAGE_TYPE = "rex-bridge-file";
 const LEGACY_SNAPSHOT_MESSAGE_TYPE = "tmux-bridge-file";
@@ -99,9 +115,9 @@ function lastEditedFile(ctx: ExtensionContext): string | undefined {
         failedCalls.has(block.id)
       )
         continue;
-      const filePath = block.arguments.path;
 
-      if (typeof filePath === "string" && filePath !== "") return path.resolve(ctx.cwd, filePath);
+      if (Value.Check(PathArguments, block.arguments))
+        return path.resolve(ctx.cwd, block.arguments.path);
     }
   }
 }
@@ -119,7 +135,7 @@ export default function (pi: ExtensionAPI) {
     box.addChild(
       new Text(
         `${theme.fg("dim", details ? snapshotLabel(details) : "file snapshot")}${
-          expanded && typeof message.content === "string" ? `\n${message.content}` : ""
+          expanded ? `\n${contentText(message.content)}` : ""
         }`,
         0,
         0,
@@ -150,13 +166,7 @@ export default function (pi: ExtensionAPI) {
 
     if (!trimmed) return { ok: false, error: "empty line" };
 
-    let payload: {
-      text?: string;
-      paste?: string;
-      file?: FilePayload;
-      mode?: "steer" | "followUp" | "nextTurn";
-      query?: "last_edit";
-    };
+    let payload: unknown;
 
     try {
       payload = JSON.parse(trimmed);
@@ -166,8 +176,8 @@ export default function (pi: ExtensionAPI) {
       return { ok: false, error: "malformed JSON" };
     }
 
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload))
-      return { ok: false, error: "payload must be a JSON object" };
+    if (!Value.Check(Payload, payload))
+      return { ok: false, error: "payload must be an object with text, paste, file, or query" };
 
     if (payload.query === "last_edit") {
       if (!currentCtx) return { ok: false, error: "no session context" };
@@ -178,17 +188,14 @@ export default function (pi: ExtensionAPI) {
         : { ok: false, error: "no file edited in this session" };
     }
 
-    const requested =
-      payload.mode && ["steer", "followUp", "nextTurn"].includes(payload.mode)
-        ? payload.mode
-        : undefined;
+    const requested = payload.mode;
 
     const idle = currentCtx?.isIdle() ?? true;
 
     try {
       const f = payload.file;
 
-      if (f && typeof f.content === "string" && typeof f.path === "string") {
+      if (f) {
         const content = formatFileSnapshot(f);
         const where = displayPath(f.path);
 
@@ -222,7 +229,7 @@ export default function (pi: ExtensionAPI) {
 
       const paste = payload.paste;
 
-      if (typeof paste === "string") {
+      if (paste !== undefined) {
         if (!currentCtx?.hasUI) return { ok: false, error: "this pi has no editor to paste into" };
         currentCtx.ui.pasteToEditor(`${paste}\n`);
 
@@ -231,8 +238,7 @@ export default function (pi: ExtensionAPI) {
 
       const text = payload.text;
 
-      if (!text || typeof text !== "string")
-        return { ok: false, error: "no text, paste, or file in payload" };
+      if (!text) return { ok: false, error: "no text, paste, or file in payload" };
 
       if (idle) {
         pi.sendUserMessage(text);

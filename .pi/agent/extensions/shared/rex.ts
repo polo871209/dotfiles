@@ -1,6 +1,8 @@
+import type { Json } from "./json";
+
 export const rexDoArgs = (
   script: string,
-  args: unknown,
+  args: Json,
   options: { session?: string; json?: boolean } = {},
 ): string[] => [
   "do",

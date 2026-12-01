@@ -3,7 +3,7 @@ import { errorMessage } from "../shared/error";
 import { registerFeedback } from "./feedback";
 import { callDriver, daemonInfo, disconnectNvim, restartDaemons } from "./nvim";
 import { lspTool } from "./tool";
-import { displayPath, type StatusResult } from "./utils";
+import { displayPath, StatusResult } from "./utils";
 
 export default function (pi: ExtensionAPI) {
   pi.registerTool(lspTool);
@@ -15,7 +15,7 @@ export default function (pi: ExtensionAPI) {
     handler: async (_args, ctx) => {
       try {
         const info = await daemonInfo(ctx.cwd);
-        const res = await callDriver<StatusResult>(ctx.cwd, "status", [], undefined);
+        const res = await callDriver(ctx.cwd, "status", [], StatusResult, undefined);
         const lines: string[] = [];
 
         if (info)

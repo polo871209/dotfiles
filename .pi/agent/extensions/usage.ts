@@ -4,6 +4,8 @@ import {
   type ExtensionContext,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 import { errorMessage } from "./shared/error";
 
 // The endpoint accepts only OAuth tokens.
@@ -28,23 +30,29 @@ async function oauthToken(ctx: ExtensionContext, provider: string): Promise<stri
   return token;
 }
 
-interface ClaudeBucket {
-  utilization: number;
-  resets_at: string;
-}
+const ClaudeBucket = Type.Object({ utilization: Type.Number(), resets_at: Type.String() });
 
-interface ClaudeUsageResponse {
-  five_hour?: ClaudeBucket | null;
-  seven_day?: ClaudeBucket | null;
-  seven_day_opus?: ClaudeBucket | null;
-  seven_day_sonnet?: ClaudeBucket | null;
-  extra_usage?: {
-    is_enabled: boolean;
-    monthly_limit: number;
-    used_credits: number;
-    utilization: number;
-  } | null;
-}
+type ClaudeBucket = Static<typeof ClaudeBucket>;
+
+const optionalBucket = Type.Optional(Type.Union([ClaudeBucket, Type.Null()]));
+
+const ClaudeUsageResponse = Type.Object({
+  five_hour: optionalBucket,
+  seven_day: optionalBucket,
+  seven_day_opus: optionalBucket,
+  seven_day_sonnet: optionalBucket,
+  extra_usage: Type.Optional(
+    Type.Union([
+      Type.Object({
+        is_enabled: Type.Boolean(),
+        monthly_limit: Type.Number(),
+        used_credits: Type.Number(),
+        utilization: Type.Number(),
+      }),
+      Type.Null(),
+    ]),
+  ),
+});
 
 const BAR_WIDTH = 20;
 
@@ -89,13 +97,17 @@ async function claudeUsageLines(ctx: ExtensionContext): Promise<string[]> {
     throw new Error(`endpoint returned HTTP ${res.status} (undocumented API; may be rate-limited)`);
   }
 
-  let data: ClaudeUsageResponse;
+  let body: unknown;
 
   try {
-    data = (await res.json()) as ClaudeUsageResponse;
+    body = await res.json();
   } catch {
     throw new Error("endpoint returned a body that is not JSON (undocumented API)");
   }
+
+  if (!Value.Check(ClaudeUsageResponse, body))
+    throw new Error("endpoint returned an unexpected body (undocumented API)");
+  const data = body;
 
   const bucket = (name: string, b: ClaudeBucket | null | undefined) =>
     b ? fmtLine(name, b.utilization, new Date(b.resets_at), ctx.ui.theme) : undefined;

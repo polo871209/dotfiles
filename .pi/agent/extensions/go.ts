@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "./shared/error";
@@ -7,18 +8,18 @@ import { surviveReload } from "./shared/reload";
 // Pi's ExtensionContext has no session handle, so this patches AgentSession once per process to map each sessionManager to its session.
 const sessions = surviveReload("dotfiles.pi.go.sessions", () => {
   const map = new WeakMap<object, AgentSession>();
-  const proto = AgentSession.prototype as unknown as Record<string, unknown>;
+  const proto = AgentSession.prototype;
 
-  for (const name of ["bindExtensions", "subscribe", "prompt"]) {
-    const orig = proto[name];
-
-    if (typeof orig !== "function") continue;
-    proto[name] = function (this: AgentSession, ...args: unknown[]) {
+  const track = <A extends unknown[], R>(orig: (this: AgentSession, ...args: A) => R) =>
+    function (this: AgentSession, ...args: A): R {
       map.set(this.sessionManager, this);
 
-      return (orig as (...a: unknown[]) => unknown).apply(this, args);
+      return orig.apply(this, args);
     };
-  }
+
+  proto.bindExtensions = track(proto.bindExtensions);
+  proto.subscribe = track(proto.subscribe);
+  proto.prompt = track(proto.prompt);
 
   return map;
 });
@@ -66,15 +67,17 @@ async function resume(session: AgentSession, start: StartRun): Promise<void> {
 
   const restore = () => {
     if (shadowed) agent.prompt = ownPrompt;
-    else delete (agent as Partial<typeof agent>).prompt;
+    else Reflect.deleteProperty(agent, "prompt");
   };
 
-  agent.prompt = ((input: AgentMessage | AgentMessage[]) => {
+  agent.prompt = (input: string | AgentMessage | AgentMessage[], images?: ImageContent[]) => {
     restore();
+
+    if (typeof input === "string") return agent.prompt(input, images);
     const rest = [input].flat().filter((m) => m !== marker);
 
     return rest.length > 0 ? agent.prompt(rest) : agent.continue();
-  }) as typeof agent.prompt;
+  };
 
   try {
     await start.call(session, { messageType: "custom", message: marker });
@@ -98,9 +101,9 @@ async function go(ctx: ExtensionContext): Promise<void> {
     return;
   }
 
-  const start = (session as unknown as { _startRun?: StartRun })._startRun;
+  const start: StartRun | undefined = session["_startRun"];
 
-  if (typeof start !== "function") {
+  if (!start) {
     ctx.ui.notify("/go needs AgentSession._startRun, which this pi version lacks", "error");
 
     return;

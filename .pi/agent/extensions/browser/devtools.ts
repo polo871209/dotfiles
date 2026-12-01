@@ -1,6 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type Static, type TProperties, Type } from "typebox";
+import { Value } from "typebox/value";
 
 export type ConsoleEntry = {
   level: string;
@@ -28,18 +30,76 @@ export type DevtoolsReport = {
   log_path: string;
 };
 
-interface RemoteObject {
-  value?: unknown;
-  description?: string;
-  unserializableValue?: string;
-  type?: string;
+/** One CDP event as the Helium connection receives it. */
+export interface CdpEvent {
+  method: string;
+  params: unknown;
+  sessionId?: string;
 }
 
-interface CallFrame {
-  url: string;
-  lineNumber: number;
-  columnNumber: number;
-}
+const RemoteObject = Type.Object({
+  value: Type.Optional(Type.Unknown()),
+  description: Type.Optional(Type.String()),
+  unserializableValue: Type.Optional(Type.String()),
+  type: Type.Optional(Type.String()),
+});
+
+type RemoteObject = Static<typeof RemoteObject>;
+
+const SourceLocation = {
+  url: Type.Optional(Type.String()),
+  lineNumber: Type.Optional(Type.Number()),
+};
+
+const event = <M extends string, P extends TProperties>(method: M, params: P) =>
+  Type.Object({ method: Type.Literal(method), params: Type.Object(params) });
+
+const NetworkTiming = { requestId: Type.String(), timestamp: Type.Number() };
+
+const DevtoolsEvent = Type.Union([
+  event("Runtime.consoleAPICalled", {
+    type: Type.String(),
+    args: Type.Array(RemoteObject),
+    stackTrace: Type.Optional(
+      Type.Object({
+        callFrames: Type.Array(Type.Object({ url: Type.String(), lineNumber: Type.Number() })),
+      }),
+    ),
+  }),
+  event("Runtime.exceptionThrown", {
+    exceptionDetails: Type.Object({
+      text: Type.String(),
+      exception: Type.Optional(Type.Object({ description: Type.Optional(Type.String()) })),
+      ...SourceLocation,
+    }),
+  }),
+  event("Log.entryAdded", {
+    entry: Type.Object({
+      level: Type.String(),
+      source: Type.String(),
+      text: Type.String(),
+      ...SourceLocation,
+    }),
+  }),
+  event("Network.requestWillBeSent", {
+    ...NetworkTiming,
+    request: Type.Object({ method: Type.String(), url: Type.String() }),
+    type: Type.Optional(Type.String()),
+    redirectResponse: Type.Optional(Type.Object({ status: Type.Number() })),
+  }),
+  event("Network.responseReceived", {
+    requestId: Type.String(),
+    response: Type.Object({ status: Type.Number() }),
+    type: Type.Optional(Type.String()),
+  }),
+  event("Network.loadingFinished", { ...NetworkTiming, encodedDataLength: Type.Number() }),
+  event("Network.loadingFailed", {
+    ...NetworkTiming,
+    errorText: Type.String(),
+    canceled: Type.Optional(Type.Boolean()),
+    blockedReason: Type.Optional(Type.String()),
+  }),
+]);
 
 const MAX_LISTED = 30;
 const MAX_TEXT = 500;
@@ -64,24 +124,28 @@ export class DevtoolsRecorder {
   private readonly open = new Map<string, { entry: RequestEntry; start: number }>();
   private lastActivity = Date.now();
 
-  handle(method: string, params: Record<string, any>, sessionId: string) {
+  handle(raw: CdpEvent, sessionId: string) {
     this.lastActivity = Date.now();
-    const key = `${sessionId}:${params.requestId}`;
+    const event = { method: raw.method, params: raw.params };
 
-    switch (method) {
+    if (!Value.Check(DevtoolsEvent, event)) return;
+    const key = (requestId: string) => `${sessionId}:${requestId}`;
+
+    switch (event.method) {
       case "Runtime.consoleAPICalled": {
-        const frame: CallFrame | undefined = params.stackTrace?.callFrames?.[0];
+        const { params } = event;
+        const frame = params.stackTrace?.callFrames[0];
         this.console.push({
-          level: params.type === "warning" ? "warning" : params.type,
+          level: params.type,
           source: "console",
-          text: clip((params.args as RemoteObject[]).map(describe).join(" ")),
+          text: clip(params.args.map(describe).join(" ")),
           location: at(frame?.url, frame?.lineNumber),
         });
         break;
       }
 
       case "Runtime.exceptionThrown": {
-        const details = params.exceptionDetails;
+        const details = event.params.exceptionDetails;
         this.console.push({
           level: "error",
           source: "exception",
@@ -92,7 +156,7 @@ export class DevtoolsRecorder {
       }
 
       case "Log.entryAdded": {
-        const entry = params.entry;
+        const entry = event.params.entry;
         this.console.push({
           level: entry.level,
           source: entry.source,
@@ -103,7 +167,8 @@ export class DevtoolsRecorder {
       }
 
       case "Network.requestWillBeSent": {
-        const previous = this.open.get(key);
+        const { params } = event;
+        const previous = this.open.get(key(params.requestId));
 
         if (previous && params.redirectResponse) {
           previous.entry.status = params.redirectResponse.status;
@@ -117,12 +182,13 @@ export class DevtoolsRecorder {
         };
 
         this.requests.push(entry);
-        this.open.set(key, { entry, start: params.timestamp });
+        this.open.set(key(params.requestId), { entry, start: params.timestamp });
         break;
       }
 
       case "Network.responseReceived": {
-        const request = this.open.get(key);
+        const { params } = event;
+        const request = this.open.get(key(params.requestId));
 
         if (!request) break;
         request.entry.status = params.response.status;
@@ -131,17 +197,19 @@ export class DevtoolsRecorder {
       }
 
       case "Network.loadingFinished": {
-        const request = this.open.get(key);
+        const { params } = event;
+        const request = this.open.get(key(params.requestId));
 
         if (!request) break;
         request.entry.bytes = params.encodedDataLength;
         request.entry.ms = Math.round((params.timestamp - request.start) * 1000);
-        this.open.delete(key);
+        this.open.delete(key(params.requestId));
         break;
       }
 
       case "Network.loadingFailed": {
-        const request = this.open.get(key);
+        const { params } = event;
+        const request = this.open.get(key(params.requestId));
 
         if (!request) break;
         request.entry.failure = params.blockedReason
@@ -150,7 +218,7 @@ export class DevtoolsRecorder {
             ? "canceled"
             : params.errorText;
         request.entry.ms = Math.round((params.timestamp - request.start) * 1000);
-        this.open.delete(key);
+        this.open.delete(key(params.requestId));
         break;
       }
     }

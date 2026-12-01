@@ -145,7 +145,7 @@ class WrappingSelect implements Component {
     return [0, 1];
   }
 
-  private computeVisibleWindow(): { startIndex: number; endIndex: number } {
+  private computeVisibleWindow() {
     const startIndex = Math.max(
       0,
       Math.min(
@@ -322,10 +322,7 @@ export class MultiSelectView {
     return this.layout(width).lines.length;
   }
 
-  private layout(width: number): {
-    lines: string[];
-    focused?: [number, number];
-  } {
+  private layout(width: number) {
     const lines: string[] = [];
     let focused: [number, number] | undefined;
 

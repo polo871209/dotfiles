@@ -52,7 +52,7 @@ function selectConfirmedIndicator(
     return { index: otherIndex, labelOverride: prior.answer ?? "" };
   }
 
-  if (prior.kind !== "option" || typeof prior.answer !== "string") return undefined;
+  if (prior.kind !== "option" || prior.answer === null) return undefined;
   const index = items.findIndex((it) => it.kind === "option" && it.label === prior.answer);
 
   if (index < 0) return undefined;
@@ -61,13 +61,11 @@ function selectConfirmedIndicator(
 }
 
 function getInputCursorOffset(input: Input): number | undefined {
-  const raw = (input as unknown as { cursor?: unknown }).cursor;
+  const cursor: unknown = input["cursor"];
 
-  if (typeof raw !== "number" || !Number.isSafeInteger(raw)) return undefined;
+  if (typeof cursor !== "number" || !Number.isSafeInteger(cursor)) return undefined;
 
-  if (raw < 0 || raw > input.getValue().length) return undefined;
-
-  return raw;
+  return cursor >= 0 && cursor <= input.getValue().length ? cursor : undefined;
 }
 
 interface TabComponents {
@@ -400,7 +398,7 @@ export class QuestionnairePropsAdapter {
           focused: activeView === "options",
           inputBuffer: this.inlineInput.getValue(),
           inputCursorOffset,
-          ...(confirmed ? { confirmed } : {}),
+          confirmed,
         } satisfies OptionListViewProps);
       }
 

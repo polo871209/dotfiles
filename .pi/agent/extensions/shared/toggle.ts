@@ -117,48 +117,41 @@ export function registerToggle(pi: ExtensionAPI, config: ToggleConfig): Toggle {
     onStart?.(enabled, ctx);
   });
 
-  const subcommands: Record<string, Subcommand> = {
-    repo: {
-      description:
-        "Flip the default for this repository with all its worktrees, or for this folder outside a repository",
-      run: async (ctx) => {
-        const folder = await folderWithDefault(ctx.cwd);
+  const repo: Subcommand = {
+    description:
+      "Flip the default for this repository with all its worktrees, or for this folder outside a repository",
+    run: async (ctx) => {
+      const folder = await folderWithDefault(ctx.cwd);
 
-        if (folder) {
-          rmSync(folderDefaultFile(folder));
-          ctx.ui.notify(`${label}: off by default in ${folder}`);
+      if (folder) {
+        rmSync(folderDefaultFile(folder));
+        ctx.ui.notify(`${label}: off by default in ${folder}`);
 
-          if (enabled) await setEnabled(false, ctx);
+        if (enabled) await setEnabled(false, ctx);
 
-          return;
-        }
+        return;
+      }
 
-        const scope = (await repoRoot(ctx.cwd)) ?? resolve(ctx.cwd);
-        mkdirSync(folderDefaultsDir, { recursive: true });
-        writeFileSync(folderDefaultFile(scope), "");
-        ctx.ui.notify(`${label}: on by default in ${scope}`);
+      const scope = (await repoRoot(ctx.cwd)) ?? resolve(ctx.cwd);
+      mkdirSync(folderDefaultsDir, { recursive: true });
+      writeFileSync(folderDefaultFile(scope), "");
+      ctx.ui.notify(`${label}: on by default in ${scope}`);
 
-        if (!enabled) await setEnabled(true, ctx);
-      },
+      if (!enabled) await setEnabled(true, ctx);
     },
-    ...config.subcommands,
   };
+
+  const subcommands = new Map([["repo", repo], ...Object.entries(config.subcommands ?? {})]);
 
   pi.registerCommand(name, {
     description: [
       `Flip ${label} for this session`,
-      ...Object.entries(subcommands).map(
-        ([arg, { description }]) => `/${name} ${arg}: ${description}`,
-      ),
+      ...[...subcommands].map(([arg, { description }]) => `/${name} ${arg}: ${description}`),
     ].join("; "),
     getArgumentCompletions: (prefix) => {
-      const items = Object.entries(subcommands)
-        .filter(([arg]) => arg.startsWith(prefix.trim()))
-        .map(([arg, { description }]) => ({
-          value: arg,
-          label: arg,
-          description,
-        }));
+      const items = [...subcommands].flatMap(([arg, { description }]) =>
+        arg.startsWith(prefix.trim()) ? [{ value: arg, label: arg, description }] : [],
+      );
 
       return items.length ? items : null;
     },
@@ -166,13 +159,11 @@ export function registerToggle(pi: ExtensionAPI, config: ToggleConfig): Toggle {
       const arg = args.trim().toLowerCase();
 
       if (arg === "") return setEnabled(!enabled, ctx);
-      const subcommand = subcommands[arg];
+      const subcommand = subcommands.get(arg);
 
       if (subcommand) return subcommand.run(ctx);
 
-      const usage = ["", ...Object.keys(subcommands)]
-        .map((key) => `/${name} ${key}`.trim())
-        .join(", ");
+      const usage = ["", ...subcommands.keys()].map((key) => `/${name} ${key}`.trim()).join(", ");
 
       ctx.ui.notify(`${name}: unknown argument '${arg}'. Use ${usage}.`, "warning");
     },

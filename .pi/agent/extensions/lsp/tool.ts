@@ -17,10 +17,10 @@ import {
   sortDiagnostics,
   toAbs,
   toolError,
+  type LspDetails,
   withDriver,
-  type Diag,
-  type DriverErr,
-  type StatusResult,
+  Diag,
+  StatusResult,
 } from "./utils";
 
 async function listWorkspaceFiles(
@@ -106,52 +106,46 @@ async function listWorkspaceFiles(
   return { files, totalCandidates: candidates.length };
 }
 
-interface DriverHoverResult extends DriverErr {
-  text?: string;
-}
+const HoverResult = Type.Object({ text: Type.Optional(Type.String()) });
 
-interface DiagResult extends DriverErr {
-  diagnostics?: Diag[];
-}
+const DiagResult = Type.Object({ diagnostics: Type.Optional(Type.Array(Diag)) });
 
-interface DocSymbol {
-  name: string;
-  kind: string;
-  line: number;
-  col: number;
-  depth: number;
-  detail?: string;
-}
+const DocResult = Type.Object({
+  symbols: Type.Optional(
+    Type.Array(
+      Type.Object({
+        name: Type.String(),
+        kind: Type.String(),
+        line: Type.Number(),
+        col: Type.Number(),
+        depth: Type.Number(),
+        detail: Type.Optional(Type.String()),
+      }),
+    ),
+  ),
+});
 
-interface DocResult extends DriverErr {
-  symbols?: DocSymbol[];
-}
-
-interface RenameFileEdit {
-  file: string;
-  edits: number;
-}
-
-interface RenameResult extends DriverErr {
-  files?: RenameFileEdit[];
-  edit_count?: number;
-}
+const RenameResult = Type.Object({
+  files: Type.Optional(Type.Array(Type.Object({ file: Type.String(), edits: Type.Number() }))),
+  edit_count: Type.Optional(Type.Number()),
+});
 
 async function runHover(
   params: LspParams,
   ctx: ExtensionToolContext,
   signal: AbortSignal | undefined,
   onUpdate: AgentToolUpdateCallback | undefined,
-): Promise<AgentToolResult<unknown>> {
+): Promise<AgentToolResult<LspDetails>> {
   if (!params.file) return toolError('LSP error: action "hover" requires file');
 
   if (!params.line) return toolError('LSP error: action "hover" requires line');
   const file = toAbs(normalizeAtPath(params.file), ctx.cwd);
 
-  return withDriver<DriverHoverResult>(
+  return withDriver(
     ctx,
     "hover",
     [file, params.line, params.symbol ?? ""],
+    HoverResult,
     signal,
     onUpdate,
     (res) => {
@@ -170,11 +164,11 @@ async function runDocumentSymbols(
   ctx: ExtensionToolContext,
   signal: AbortSignal | undefined,
   onUpdate: AgentToolUpdateCallback | undefined,
-): Promise<AgentToolResult<unknown>> {
+): Promise<AgentToolResult<LspDetails>> {
   if (!params.file) return toolError('LSP error: action "document_symbols" requires file');
   const file = toAbs(normalizeAtPath(params.file), ctx.cwd);
 
-  return withDriver<DocResult>(ctx, "document_symbols", [file], signal, onUpdate, (res, cwd) => {
+  return withDriver(ctx, "document_symbols", [file], DocResult, signal, onUpdate, (res, cwd) => {
     const syms = res.symbols ?? [];
 
     if (syms.length === 0) {
@@ -201,35 +195,29 @@ async function runRename(
   ctx: ExtensionToolContext,
   signal: AbortSignal | undefined,
   onUpdate: AgentToolUpdateCallback | undefined,
-): Promise<AgentToolResult<unknown>> {
+): Promise<AgentToolResult<LspDetails>> {
   if (!params.file) return toolError('LSP error: action "rename" requires file');
 
   if (!params.line) return toolError('LSP error: action "rename" requires line');
 
   if (!params.new_name) return toolError('LSP error: action "rename" requires new_name');
   const file = toAbs(normalizeAtPath(params.file), ctx.cwd);
+  const args = [file, params.line, params.symbol ?? "", params.new_name];
 
   return withFileMutationQueue(file, () =>
-    withDriver<RenameResult>(
-      ctx,
-      "rename",
-      [file, params.line, params.symbol ?? "", params.new_name],
-      signal,
-      onUpdate,
-      (res, cwd) => {
-        const files = res.files ?? [];
-        const lines = [`Renamed ${res.edit_count ?? 0} edit(s) across ${files.length} file(s):`];
+    withDriver(ctx, "rename", args, RenameResult, signal, onUpdate, (res, cwd) => {
+      const files = res.files ?? [];
+      const lines = [`Renamed ${res.edit_count ?? 0} edit(s) across ${files.length} file(s):`];
 
-        for (const f of files) {
-          lines.push(`  ${displayPath(f.file, cwd)}  (${f.edits} edit(s))`);
-        }
+      for (const f of files) {
+        lines.push(`  ${displayPath(f.file, cwd)}  (${f.edits} edit(s))`);
+      }
 
-        return {
-          text: capText(lines.join("\n")).text,
-          details: { count: res.edit_count ?? 0, files: files.length },
-        };
-      },
-    ),
+      return {
+        text: capText(lines.join("\n")).text,
+        details: { count: res.edit_count ?? 0, files: files.length },
+      };
+    }),
   );
 }
 
@@ -237,13 +225,14 @@ async function runRestart(
   ctx: ExtensionToolContext,
   signal: AbortSignal | undefined,
   onUpdate: AgentToolUpdateCallback | undefined,
-): Promise<AgentToolResult<unknown>> {
+): Promise<AgentToolResult<LspDetails>> {
   const was = await restartDaemons();
 
-  return withDriver<StatusResult>(
+  return withDriver(
     ctx,
     "status",
     [],
+    StatusResult,
     signal,
     onUpdate,
     (res) => {
@@ -263,7 +252,7 @@ async function runDiagnostics(
   ctx: ExtensionToolContext,
   signal: AbortSignal | undefined,
   onUpdate: AgentToolUpdateCallback | undefined,
-): Promise<AgentToolResult<unknown>> {
+): Promise<AgentToolResult<LspDetails>> {
   let files: string[];
   let workspaceNote = "";
 
@@ -284,7 +273,7 @@ async function runDiagnostics(
     files = [toAbs(normalizeAtPath(params.file!), ctx.cwd)];
   }
 
-  return withDriver<DiagResult>(ctx, "diagnostics", [files], signal, onUpdate, (res, cwd) => {
+  return withDriver(ctx, "diagnostics", [files], DiagResult, signal, onUpdate, (res, cwd) => {
     const diags = sortDiagnostics(res.diagnostics ?? []);
     const errors = diags.filter((d) => d.severity === "error").length;
     const warns = diags.filter((d) => d.severity === "warn").length;
@@ -365,20 +354,23 @@ export const lspTool = defineTool({
   }),
   async execute(_id, params, signal, onUpdate, ctx) {
     const result = await dispatch(params, ctx, signal, onUpdate);
-    const details = (result.details ?? {}) as Record<string, unknown>;
-    const pick = (key: string) => (details[key] === undefined ? {} : { [key]: details[key] });
+
+    const {
+      success,
+      line: _line,
+      restarted: _restarted,
+      buffers: _buffers,
+      ...counts
+    } = result.details;
+
     const first = result.content[0];
 
     return {
       ...result,
       structuredContent: {
-        success: details.success !== false && !result.isError,
+        ...counts,
+        success: success && !result.isError,
         text: first?.type === "text" ? first.text : "",
-        ...pick("count"),
-        ...pick("errors"),
-        ...pick("warns"),
-        ...pick("files"),
-        ...pick("truncated"),
       },
     };
   },
@@ -389,7 +381,7 @@ async function dispatch(
   ctx: ExtensionToolContext,
   signal: AbortSignal | undefined,
   onUpdate: AgentToolUpdateCallback | undefined,
-): Promise<AgentToolResult<unknown>> {
+): Promise<AgentToolResult<LspDetails>> {
   switch (p.action) {
     case "restart":
       return runRestart(ctx, signal, onUpdate);

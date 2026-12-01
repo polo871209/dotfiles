@@ -4,7 +4,10 @@ import { readFile, readlink, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { DevtoolsRecorder } from "./devtools.ts";
+import { type Static, type TSchema, Type } from "typebox";
+import { Value } from "typebox/value";
+import type { Json } from "../shared/json.ts";
+import { type CdpEvent, DevtoolsRecorder } from "./devtools.ts";
 
 const USER_DATA_DIR = join(homedir(), "Library/Application Support/net.imput.helium");
 const DEVTOOLS_DOMAINS = ["Runtime", "Log", "Network"];
@@ -15,33 +18,60 @@ process.on("exit", () => {
   for (const child of children) child.kill();
 });
 
+const CdpEventMessage = Type.Object({
+  method: Type.String(),
+  params: Type.Unknown(),
+  sessionId: Type.Optional(Type.String()),
+});
+
+const CdpResponse = Type.Object({
+  id: Type.Number(),
+  result: Type.Optional(Type.Unknown()),
+  error: Type.Optional(Type.Object({ message: Type.String() })),
+});
+
+type CdpResponse = Static<typeof CdpResponse>;
+
 interface Pending {
-  resolve: (value: Record<string, unknown>) => void;
+  resolve: (response: CdpResponse) => void;
   reject: (error: Error) => void;
 }
+
+const AttachedToTarget = Type.Object({
+  sessionId: Type.String(),
+  waitingForDebugger: Type.Boolean(),
+});
+
+const DetachedFromTarget = Type.Object({ sessionId: Type.String() });
+
+const LocalState = Type.Object({
+  profile: Type.Object({
+    info_cache: Type.Record(Type.String(), Type.Object({ name: Type.String() })),
+    last_used: Type.Optional(Type.String()),
+  }),
+});
 
 class Cdp {
   private next = 1;
   private readonly pending = new Map<number, Pending>();
-  onEvent?: (method: string, params: Record<string, any>, sessionId?: string) => void;
+  onEvent?: (event: CdpEvent) => void;
 
   private constructor(private readonly ws: WebSocket) {
     ws.onmessage = (event) => {
       const message = JSON.parse(String(event.data));
 
-      if (message.method) {
-        this.onEvent?.(message.method, message.params, message.sessionId);
+      if (Value.Check(CdpEventMessage, message)) {
+        this.onEvent?.(message);
 
         return;
       }
 
+      if (!Value.Check(CdpResponse, message)) return;
       const waiter = this.pending.get(message.id);
 
       if (!waiter) return;
       this.pending.delete(message.id);
-
-      if (message.error) waiter.reject(new Error(message.error.message));
-      else waiter.resolve(message.result ?? {});
+      waiter.resolve(message);
     };
 
     ws.onclose = () => {
@@ -72,23 +102,21 @@ class Cdp {
     });
   }
 
-  send<T = Record<string, unknown>>(
-    method: string,
-    params: Record<string, unknown> = {},
-    sessionId?: string,
-  ): Promise<T> {
+  private call(method: string, params: Json, sessionId?: string) {
     const id = this.next++;
 
-    return new Promise<T>((resolve, reject) => {
+    return new Promise<CdpResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`${method} got no answer within 15 s`));
       }, 15_000);
 
       this.pending.set(id, {
-        resolve: (value) => {
+        resolve: (response) => {
           clearTimeout(timer);
-          resolve(value as T);
+
+          if (response.error) reject(new Error(response.error.message));
+          else resolve(response);
         },
         reject: (error) => {
           clearTimeout(timer);
@@ -97,6 +125,18 @@ class Cdp {
       });
       this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
+  }
+
+  async send(method: string, params: Json = {}, sessionId?: string): Promise<void> {
+    await this.call(method, params, sessionId);
+  }
+
+  async query<S extends TSchema>(method: string, schema: S): Promise<Static<S>> {
+    const { result } = await this.call(method, {});
+
+    if (Value.Check(schema, result)) return result;
+
+    throw new Error(`${method} returned an unexpected result`);
   }
 
   close() {
@@ -111,12 +151,10 @@ export interface Profile {
 
 /** Resolves a Helium profile by its display name or directory. Without a request, picks the profile Helium used last. */
 export async function resolveProfile(requested?: string): Promise<Profile> {
-  const state = JSON.parse(await readFile(join(USER_DATA_DIR, "Local State"), "utf-8")) as {
-    profile: {
-      info_cache: Record<string, { name: string }>;
-      last_used?: string;
-    };
-  };
+  const state = Value.Parse(
+    LocalState,
+    JSON.parse(await readFile(join(USER_DATA_DIR, "Local State"), "utf-8")),
+  );
 
   const profiles = Object.entries(state.profile.info_cache).map(([dir, info]) => ({
     dir,
@@ -237,7 +275,11 @@ export class Helium {
     }
 
     const cdp = await Cdp.connect(endpoint);
-    const { userAgent } = await cdp.send<{ userAgent: string }>("Browser.getVersion");
+
+    const { userAgent } = await cdp.query(
+      "Browser.getVersion",
+      Type.Object({ userAgent: Type.String() }),
+    );
 
     const helium = new Helium(
       cdp,
@@ -253,9 +295,11 @@ export class Helium {
   }
 
   private async watchNewTabs() {
-    this.cdp.onEvent = (method, params, sessionId) => {
-      if (method === "Target.attachedToTarget") {
-        const attached: string = params.sessionId;
+    this.cdp.onEvent = (event) => {
+      const { method, params, sessionId } = event;
+
+      if (method === "Target.attachedToTarget" && Value.Check(AttachedToTarget, params)) {
+        const attached = params.sessionId;
 
         if (params.waitingForDebugger)
           this.prepare(attached)
@@ -264,9 +308,9 @@ export class Helium {
             .catch(() => undefined);
         else
           this.cdp.send("Target.detachFromTarget", { sessionId: attached }).catch(() => undefined);
-      } else if (method === "Target.detachedFromTarget") this.sessions.delete(params.sessionId);
-      else if (sessionId && this.sessions.has(sessionId))
-        this.recorder?.handle(method, params, sessionId);
+      } else if (method === "Target.detachedFromTarget" && Value.Check(DetachedFromTarget, params))
+        this.sessions.delete(params.sessionId);
+      else if (sessionId && this.sessions.has(sessionId)) this.recorder?.handle(event, sessionId);
     };
 
     await this.cdp.send("Target.setAutoAttach", {

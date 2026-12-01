@@ -1,7 +1,13 @@
+declare global {
+  var __piSurviveReload: Map<string, unknown> | undefined;
+}
+
 export function surviveReload<T>(key: string, init: () => T): T {
-  const g = globalThis as Record<string, unknown>;
+  globalThis.__piSurviveReload ??= new Map();
+  const store = globalThis.__piSurviveReload;
 
-  if (!(key in g)) g[key] = init();
+  if (!store.has(key)) store.set(key, init());
 
-  return g[key] as T;
+  // SAFETY: each key has one call site, so the stored value is what that call's init returned.
+  return store.get(key) as T;
 }
