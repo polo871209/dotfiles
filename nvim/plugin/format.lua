@@ -44,6 +44,16 @@ local function code_formatter(bufnr)
     return { 'oxfmt' }
 end
 
+local linting = require 'linting'
+
+---@param bufnr integer
+---@return string[]
+local function script_formatter(bufnr)
+    local formatters = code_formatter(bufnr)
+    if linting.oxlint_cwd(bufnr) then table.insert(formatters, 1, 'oxlint_fix') end
+    return formatters
+end
+
 ---@param bufnr integer
 ---@return string[]
 local function markup_formatter(bufnr)
@@ -73,8 +83,8 @@ require('conform').setup {
         cue = { 'cue_fmt' },
         go = { 'goimports' },
         html = code_formatter,
-        javascript = code_formatter,
-        javascriptreact = code_formatter,
+        javascript = script_formatter,
+        javascriptreact = script_formatter,
         json = code_formatter,
         jsonc = code_formatter,
         jsonnet = { 'jsonnetfmt' },
@@ -87,8 +97,8 @@ require('conform').setup {
         swift = { 'swiftlint', 'swift' },
         tf = { 'terraform_fmt' },
         toml = { 'taplo' },
-        typescript = code_formatter,
-        typescriptreact = code_formatter,
+        typescript = script_formatter,
+        typescriptreact = script_formatter,
         yaml = markup_formatter,
         ['yaml.docker-compose'] = markup_formatter,
         ['yaml.github'] = markup_formatter,
@@ -103,6 +113,14 @@ require('conform').setup {
         -- oxfmt reads .editorconfig only from its working directory, and conform defaults that to nvim's cwd.
         oxfmt = {
             cwd = function(_, ctx) return real(ctx.dirname) end,
+        },
+        -- oxlint has no stdin mode, and it exits 1 when diagnostics without a safe fix remain.
+        oxlint_fix = {
+            command = function(_, ctx) return linting.oxlint_bin(ctx.buf) end,
+            args = { '--fix', '$FILENAME' },
+            stdin = false,
+            cwd = function(_, ctx) return linting.oxlint_cwd(ctx.buf) end,
+            exit_codes = { 0, 1 },
         },
         prettier = {
             prepend_args = { '--prose-wrap', 'preserve' },

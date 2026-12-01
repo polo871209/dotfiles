@@ -87,6 +87,16 @@ local patches = {
     end,
 }
 
+--- The directory oxlint runs in for this buffer, or nil when another JS linter owns the project.
+---@param bufnr integer
+---@return string?
+function M.oxlint_cwd(bufnr) return cwd_by_linter.oxlint(bufnr) end
+
+--- The oxlint binary for this buffer's project.
+---@param bufnr integer
+---@return string
+function M.oxlint_bin(bufnr) return project_bin(real_buf_dir(bufnr), 'oxlint') end
+
 ---@param name string
 local function apply_patch(name)
     local patch = patches[name]

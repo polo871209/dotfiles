@@ -7,6 +7,7 @@ Write plain English in the spirit of ASD-STE100, so a reader with ADHD understan
 - Other edits: other agents work in this tree at the same time. Touch only the files that your task needs. Never revert, overwrite an edit that you did not make.
 - Branches: if the task belongs to an existing branch, switch to it before the first edit. Create a branch only when the user asks. Without the `worktree` tool, use `git switch` in this checkout.
 - Tools: use a tool that `command -v` finds as it is. Install a missing tool with mise, in `mise.toml` if the project keeps it, or in the git-ignored `.mise.toml` if it is temporary. Put secret environment variables in the `[env]` section of `.mise.toml`.
+- Files: read a file with the `read` tool, with offset and limit for a range.
 - Tests: run unit tests only when the user or the project instructions ask, because many suites are too heavy to run locally.
 
 ## Coding
