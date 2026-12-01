@@ -23,6 +23,10 @@ link:
         /Applications/Hex.app/Contents/MacOS/hex restart
     fi
 
+# Install third-party skills into .agents/skills at the versions in skills-lock.json
+restore-skill:
+    DISABLE_TELEMETRY=1 GITHUB_TOKEN="$(gh auth token)" npx -y skills@latest experimental_install -a pi -y --frozen-lockfile
+
 # Update third-party skills in .agents/skills from skills-lock.json
 update-skill:
     DISABLE_TELEMETRY=1 GITHUB_TOKEN="$(gh auth token)" npx -y skills@latest update -p -y

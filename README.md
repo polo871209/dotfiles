@@ -29,7 +29,7 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
    mise install
    ```
 
-2. Start a login shell, so that `PATH` includes the mise tools. Then build the prompt and finish the installs:
+2. Start a login shell, then build the prompt and finish the installs:
 
    ```bash
    exec zsh -l
@@ -47,7 +47,7 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
    atuin setup
    ```
 
-5. Install [Rex](https://www.superlogical.com/rex/docs/installation). Then open a Rex terminal and install the `xterm-rex` terminal type, because `rex` is on `PATH` only in Rex terminals:
+5. Install [Rex](https://www.superlogical.com/rex/docs/installation). In a Rex terminal, run:
 
    ```bash
    rex terminfo setup
@@ -61,7 +61,13 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
    git remote set-url origin git@github.com:polo871209/dotfiles.git
    ```
 
-7. Add the TypeSafe API key to the login keychain:
+7. Install the agent skills:
+
+   ```bash
+   just restore-skill
+   ```
+
+8. Add the TypeSafe API key to the login keychain:
 
    ```bash
    security add-generic-password -a "$USER" -s typesafe-api-key -U -w

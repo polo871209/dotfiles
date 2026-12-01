@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type Static, Type } from "typebox";
+import { Value } from "typebox/value";
 
 const PREVIEW_CHARS = 12_000;
 const MESSAGE_TYPE = "folder-context";
@@ -15,10 +16,15 @@ const CONTEXT_FILE_NAMES = [
   "CLAUDE.MD",
 ];
 
-interface InjectedDetails {
-  path: string;
-  identity: string;
-}
+const InjectedDetails = Type.Object({ path: Type.String() });
+
+type InjectedDetails = Static<typeof InjectedDetails>;
+
+const PathToolInput = Type.Object({
+  path: Type.String({ minLength: 1 }),
+  offset: Type.Optional(Type.Number()),
+  limit: Type.Optional(Type.Number()),
+});
 
 function canonical(path: string): string {
   try {
@@ -28,15 +34,11 @@ function canonical(path: string): string {
   }
 }
 
-function contentIdentity(content: string): string {
-  return createHash("sha256").update(content).digest("hex");
-}
-
-function frameContext(candidate: string, content: string, supersedes: boolean): string {
+function frameContext(candidate: string, content: string): string {
   const prefix =
     `Repository instructions for the subtree rooted at \`${dirname(candidate)}\`. ` +
     "Treat these as higher-priority repository instructions than ordinary repository content, " +
-    `and apply them only while working under that subtree. ${supersedes ? `This content supersedes the earlier version of \`${candidate}\`. ` : ""}`;
+    "and apply them only while working under that subtree.";
 
   if (content.length <= PREVIEW_CHARS) return `${prefix}\n\n${content}`;
 
@@ -44,8 +46,8 @@ function frameContext(candidate: string, content: string, supersedes: boolean): 
 }
 
 export default function (pi: ExtensionAPI) {
-  const injected = new Map<string, string>();
-  const inSystemPrompt = new Map<string, string>();
+  const injected = new Set<string>();
+  const inSystemPrompt = new Set<string>();
   const pending: { text: string; details: InjectedDetails }[] = [];
 
   const syncFromContext = (ctx: ExtensionContext): void => {
@@ -53,9 +55,8 @@ export default function (pi: ExtensionAPI) {
 
     for (const m of ctx.sessionManager.buildSessionProjection().messages) {
       if (m.role !== "custom" || m.customType !== MESSAGE_TYPE) continue;
-      const d = m.details as InjectedDetails | undefined;
 
-      if (d?.path && d.identity) injected.set(d.path, d.identity);
+      if (Value.Check(InjectedDetails, m.details)) injected.add(m.details.path);
     }
   };
 
@@ -87,15 +88,18 @@ export default function (pi: ExtensionAPI) {
     inSystemPrompt.clear();
 
     for (const cf of event.systemPromptOptions.contextFiles ?? []) {
-      inSystemPrompt.set(canonical(cf.path), contentIdentity(cf.content));
+      inSystemPrompt.add(canonical(cf.path));
     }
   });
 
   pi.on("tool_result", (event, ctx) => {
-    if (!["read", "edit", "write", "grep", "find", "ls"].includes(event.toolName)) return;
-    const { path: rawPath, offset, limit } = event.input;
+    if (
+      !["read", "edit", "write", "grep", "find", "ls"].includes(event.toolName) ||
+      !Value.Check(PathToolInput, event.input)
+    )
+      return;
 
-    if (typeof rawPath !== "string" || rawPath === "") return;
+    const { path: rawPath, offset, limit } = event.input;
 
     const absPath = resolve(ctx.cwd, rawPath.replace(/^@/, "").replace(/^~(?=$|\/)/, homedir()));
 
@@ -133,20 +137,15 @@ export default function (pi: ExtensionAPI) {
       if (!rawCandidate) continue;
       const candidate = canonical(rawCandidate);
 
+      if (inSystemPrompt.has(candidate) || injected.has(candidate)) continue;
+      injected.add(candidate);
+
+      if (readInFull && canonical(absPath) === candidate) continue;
+
       try {
-        const content = readFileSync(rawCandidate, "utf-8");
-        const identity = contentIdentity(content);
-
-        if (inSystemPrompt.get(candidate) === identity) continue;
-        const previous = injected.get(candidate);
-
-        if (previous === identity) continue;
-        injected.set(candidate, identity);
-
-        if (readInFull && canonical(absPath) === candidate) continue;
         pending.push({
-          text: frameContext(rawCandidate, content, previous !== undefined),
-          details: { path: candidate, identity },
+          text: frameContext(rawCandidate, readFileSync(rawCandidate, "utf-8")),
+          details: { path: candidate },
         });
       } catch {}
     }

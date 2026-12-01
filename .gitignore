@@ -7,6 +7,9 @@
 .pi/agent/trust.json
 .pi/agent/toggles/
 
+# Restored from skills-lock.json by `just restore-skill`
+.agents/skills/
+
 # Override global ignore (`npm/`) so we track shared extension deps.
 # node_modules/ inside still ignored by the global `node_modules/` rule.
 !.pi/agent/npm/

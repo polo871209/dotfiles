@@ -37,7 +37,7 @@ Before you change pi-native behavior, read the relevant docs in the installed `@
 
 - **`skill-packs.ts`** — on `/lark`, `/gws`, or `/obsidian`, enables Lark/Feishu, Google Workspace, or Obsidian skills for one session or, with `/<name> repo`, as the default for a repository and all its worktrees.
 - **`poteto/`** — on `/poteto`, switches the session into pstack's poteto mode with the latest pstack skills, for one session or, with `/poteto repo`, as the default for a repository and all its worktrees.
-- **`folder-context.ts`** — loads scoped agent instructions when files are touched, and refreshes them after edits.
+- **`folder-context.ts`** — loads the agent instructions of a subfolder once per session, when a tool first touches a file under it.
 - **`btw.ts`** — answers a `/btw` side question with the session as context, outside the main agent's history.
 
 ### Workflow shortcuts
