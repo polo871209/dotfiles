@@ -3,6 +3,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { type ExtensionAPI, isBashToolResult } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+
+const StructuredOutput = Type.Object({ output: Type.String() });
 
 const SUCCESS_TAIL = 10;
 const FAILURE_TAIL = 30;
@@ -70,8 +74,19 @@ export default function (pi: ExtensionAPI) {
 
     if (text.length <= QUIET_CHARS) return;
 
-    const output = text.replace(/\n\n\[Showing (?:lines|last) [^\n]*Full output: [^\n]*\]/, "");
-    const logPath = event.details?.fullOutputPath ?? writeLog(output);
+    const output = text.replace(
+      /\n\n\[Showing (?:lines|last) [^\n]*(?:Full output|Could not save the full output): [^\n]*\]/,
+      "",
+    );
+
+    const logPath =
+      event.details?.fullOutputPath ??
+      writeLog(
+        Value.Check(StructuredOutput, event.structuredContent)
+          ? event.structuredContent.output
+          : output,
+      );
+
     const lines = output.split("\n").map(cleanLine);
     const total = event.details?.truncation?.totalLines ?? lines.length;
     const shown = lines.slice(-(event.isError ? FAILURE_TAIL : SUCCESS_TAIL));

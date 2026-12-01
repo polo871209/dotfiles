@@ -91,6 +91,14 @@ const isIgnoredPath = (abs: string, cwd: string): boolean => {
     );
 };
 
+const readText = (file: string): string | undefined => {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
 const PathInput = Type.Partial(
   Type.Object({
     path: Type.String(),
@@ -175,7 +183,9 @@ export function registerFeedback(pi: ExtensionAPI): void {
     const projectCwd = ctx.cwd;
 
     if (isRebasing(projectCwd)) return;
-    const result = await runDriver(Array.from(touched), projectCwd, ctx.signal);
+    const files = Array.from(touched);
+    const before = files.map(readText);
+    const result = await runDriver(files, projectCwd);
 
     if (!result) {
       if (++consecutiveMissedPasses >= 2) {
@@ -189,9 +199,16 @@ export function registerFeedback(pi: ExtensionAPI): void {
     consecutiveMissedPasses = 0;
     allEditsChecked = true;
 
-    const changed = result.formatted.length
-      ? `[lsp-feedback] auto-fixed and saved ${result.formatted.map((f) => `\`${displayPath(f, projectCwd)}\``).join(", ")}. Re-read before the next edit to them.`
-      : "";
+    const changed = files
+      .flatMap((file, i) => {
+        const was = before[i];
+        const now = readText(file);
+
+        return was === undefined || now === undefined || was === now
+          ? []
+          : [changeNote(was, now, displayPath(file, projectCwd))];
+      })
+      .join("\n\n");
 
     const diagnostics = sortDiagnostics(
       result.diagnostics.filter((d) => d.severity === "error" || d.severity === "warn"),

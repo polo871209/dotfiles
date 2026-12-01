@@ -17,6 +17,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { run } from "./shared/exec";
+import { customEntries } from "./shared/session";
 
 const MAX_DIFF_BYTES = 48 * 1024;
 const MAX_REPORT_BYTES = 64 * 1024;
@@ -251,6 +252,10 @@ type PrHandles = {
   byId: Map<string, string>;
   next: Record<Kind, number>;
 };
+
+const HANDLES_ENTRY = "github-pr-handles";
+
+type HandlesEntry = { prKey: string; seen: [string, Seen][]; next: Record<Kind, number> };
 
 const HANDLE_PREFIX: Record<Kind, string> = {
   thread: "t",
@@ -867,7 +872,7 @@ const params = Type.Object({
   action: Type.Optional(
     Type.Enum(["report", "resolve"], {
       description:
-        "report (default) returns the PR as markdown, with a handle such as t1, r1, or c1 on each review thread, review, and comment. resolve closes only the items whose handles you pass in `ids`, without a reply. Items you skip, and items that changed or arrived after the report, stay open and are returned. Call resolve after you handle every item in the latest report, and again until it reports nothing open. Do not wait for a commit, push, or merge.",
+        "report (default) returns the PR as markdown, with a handle such as t1, r1, or c1 on each review thread, review, and comment. resolve closes the items whose handles you pass in `ids`, without a reply, and also closes outdated threads and summaries that a review classifier finds settled. Other items you skip, and items that changed or arrived after the report, stay open and are returned. Call resolve after you handle every item in the latest report, and again until it reports nothing open. Do not wait for a commit, push, or merge.",
     }),
   ),
   ids: Type.Optional(
@@ -946,7 +951,33 @@ type PrValue = Static<typeof outputSchema>;
 
 export default function (pi: ExtensionAPI) {
   const handlesByPr = new Map<string, PrHandles>();
-  pi.on("session_start", () => handlesByPr.clear());
+
+  const restoreHandles = (ctx: ExtensionContext) => {
+    handlesByPr.clear();
+
+    for (const entry of customEntries<HandlesEntry>(ctx.sessionManager.getBranch(), HANDLES_ENTRY)) {
+      const { prKey, seen, next } = entry.data!;
+      handlesByPr.set(prKey, {
+        byHandle: new Map(seen),
+        byId: new Map(seen.map(([handle, s]) => [s.id, handle])),
+        next,
+      });
+    }
+  };
+
+  pi.on("session_start", (_event, ctx) => restoreHandles(ctx));
+  pi.on("session_tree", (_event, ctx) => restoreHandles(ctx));
+
+  const saveHandles = (prKey: string) => {
+    const handles = handlesByPr.get(prKey);
+
+    if (handles)
+      pi.appendEntry<HandlesEntry>(HANDLES_ENTRY, {
+        prKey,
+        seen: [...handles.byHandle],
+        next: handles.next,
+      });
+  };
 
   pi.on("input", (event) => {
     const active = pi.getActiveTools();
@@ -964,9 +995,10 @@ export default function (pi: ExtensionAPI) {
     name: "github_pr",
     label: "GitHub PR",
     exposure: "deferred",
+    executionMode: "sequential",
     annotations: {
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: true,
       openWorldHint: true,
     },
@@ -1009,7 +1041,7 @@ export default function (pi: ExtensionAPI) {
       const prKey = `${glOwner}/${glRepo}#${num}`;
 
       if (a.action === "resolve") {
-        return resolveHandled(
+        const resolved = await resolveHandled(
           ctx,
           glOwner,
           glRepo,
@@ -1018,6 +1050,10 @@ export default function (pi: ExtensionAPI) {
           a.ids ?? [],
           signal,
         );
+
+        saveHandles(prKey);
+
+        return resolved;
       }
 
       const wantComments = !select || select === "comments";
@@ -1256,6 +1292,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       if (out.length === 0) out.push(`No ${select} for PR #${m.number}.`);
+      saveHandles(prKey);
 
       const report = truncateHead(out.join("\n"), {
         maxBytes: MAX_REPORT_BYTES,

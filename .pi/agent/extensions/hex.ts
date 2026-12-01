@@ -5,6 +5,7 @@ import { Value } from "typebox/value";
 import { errorMessage } from "./shared/error";
 import { sideChannelComplete } from "./shared/llm";
 import { resultCard, stepsWidget } from "./shared/progress";
+import { runMarks } from "./shared/run-marks";
 
 const HEX = "/Applications/Hex.app/Contents/MacOS/hex";
 
@@ -72,9 +73,19 @@ export default function (pi: ExtensionAPI) {
       entry.data && resultCard("hex", entry.data.ok, entry.data.text, theme, 1),
   );
 
+  const marks = runMarks(pi, "hex-run");
+
   pi.on("session_shutdown", () => {
     running?.abort();
     running = undefined;
+  });
+
+  pi.on("session_start", (_event, ctx) => {
+    if (marks.takeInterrupted(ctx))
+      pi.appendEntry<Result>("hex", {
+        ok: false,
+        text: "pi stopped before /hex finished, so Hex may have learned only some names.",
+      });
   });
 
   const hex = async (signal: AbortSignal, ...args: string[]) => {
@@ -173,6 +184,7 @@ export default function (pi: ExtensionAPI) {
     running?.abort();
     const controller = new AbortController();
     running = controller;
+    marks.start();
     const step = (active: number) => ctx.ui.setWidget("hex", stepsWidget("hex", STEPS, active));
 
     try {
@@ -186,6 +198,8 @@ export default function (pi: ExtensionAPI) {
         pi.appendEntry<Result>("hex", { ok: false, text: errorMessage(e) });
       }
     } finally {
+      if (!controller.signal.aborted) marks.end();
+
       if (running === controller) {
         running = undefined;
         ctx.ui.setWidget("hex", undefined);

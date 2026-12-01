@@ -6,9 +6,7 @@ import { errorMessage } from "../../shared/error";
 import { callLua, type Lane, loadLuaFile } from "../nvim";
 import { Diag } from "../utils";
 
-const Formatted = { formatted: Type.Array(Type.String()) };
-
-const DriverResult = Type.Object({ ...Formatted, diagnostics: Type.Array(Diag) });
+const DriverResult = Type.Object({ diagnostics: Type.Array(Diag) });
 
 type DriverResult = Static<typeof DriverResult>;
 
@@ -32,21 +30,20 @@ const nvimCallTimeoutMs = (fileCount: number): number =>
 
 export const MAX_FILE_BYTES = 64 * 1024;
 
-export const runDriver = async (
-  files: string[],
-  cwd: string,
-  signal: AbortSignal | undefined,
-): Promise<DriverResult | null> => {
+const WRITE_MARGIN_MS = 100;
+
+export const runDriver = async (files: string[], cwd: string): Promise<DriverResult | null> => {
   try {
     await ensureFeedbackLoaded(cwd);
-    const timeoutSignal = AbortSignal.timeout(nvimCallTimeoutMs(files.length));
+    const timeoutMs = nvimCallTimeoutMs(files.length);
+    const writeDeadline = Date.now() + timeoutMs - WRITE_MARGIN_MS;
 
     return await callLua(
       cwd,
       "return PiFeedback.run(...)",
-      [files],
+      [files, writeDeadline],
       DriverResult,
-      signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal,
+      AbortSignal.timeout(timeoutMs),
     );
   } catch (e) {
     logDriver(`run failed: ${errorMessage(e)}`);
@@ -56,11 +53,10 @@ export const runDriver = async (
 };
 
 const INLINE_TIMEOUT_MS = 1_500;
-const INLINE_MARGIN_MS = 100;
 
 export const formatFile = async (file: string, cwd: string): Promise<boolean> => {
   try {
-    const start = Date.now();
+    const writeDeadline = Date.now() + INLINE_TIMEOUT_MS - WRITE_MARGIN_MS;
     const deadline = AbortSignal.timeout(INLINE_TIMEOUT_MS);
     await Promise.race([
       ensureFeedbackLoaded(cwd, "inline"),
@@ -72,15 +68,14 @@ export const formatFile = async (file: string, cwd: string): Promise<boolean> =>
         ),
       ),
     ]);
-    const remaining = INLINE_TIMEOUT_MS - (Date.now() - start);
 
-    if (remaining <= INLINE_MARGIN_MS) return false;
+    if (Date.now() >= writeDeadline) return false;
 
     const res = await callLua(
       cwd,
       "return PiFeedback.format(...)",
-      [[file], remaining - INLINE_MARGIN_MS],
-      Type.Object(Formatted),
+      [[file], writeDeadline],
+      Type.Object({ formatted: Type.Array(Type.String()) }),
       deadline,
       undefined,
       "inline",

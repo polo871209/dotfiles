@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   DefaultPackageManager,
   getAgentDir,
@@ -50,20 +50,27 @@ export function registerSkillToggle(pi: ExtensionAPI, config: SkillToggleConfig)
   const isCloned = (): boolean => skillDirs.every((dir) => existsSync(dir));
 
   const clone = async (): Promise<void> => {
-    const partial = `${cloneDir}.partial`;
-    rmSync(partial, { recursive: true, force: true });
-    rmSync(cloneDir, { recursive: true, force: true });
-    await git([
-      "clone",
-      "--depth",
-      "1",
-      ...(sparsePaths ? ["--filter=blob:none", "--sparse"] : []),
-      repoUrl,
-      partial,
-    ]);
+    mkdirSync(dirname(cloneDir), { recursive: true });
+    const partial = mkdtempSync(`${cloneDir}.partial-`);
 
-    if (sparsePaths) await git(["sparse-checkout", "set", ...sparsePaths], partial);
-    renameSync(partial, cloneDir);
+    try {
+      await git([
+        "clone",
+        "--depth",
+        "1",
+        ...(sparsePaths ? ["--filter=blob:none", "--sparse"] : []),
+        repoUrl,
+        partial,
+      ]);
+
+      if (sparsePaths) await git(["sparse-checkout", "set", ...sparsePaths], partial);
+
+      if (isCloned()) return;
+      rmSync(cloneDir, { recursive: true, force: true });
+      renameSync(partial, cloneDir);
+    } finally {
+      rmSync(partial, { recursive: true, force: true });
+    }
   };
 
   const syncClone = async (): Promise<string> => {

@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Review the diff since a fixed point for bugs, standards, spec, and stale docs. Fixes stale docs in place.
+description: Review the diff since a fixed point for bugs, standards, spec, and stale docs, and rate its risk 1-10. Fixes stale docs in place.
 disable-model-invocation: true
 ---
 
@@ -61,8 +61,19 @@ Fix every verified Docs finding without asking. Rewrite only the false words so 
 
 Completion: every verified Docs finding is fixed, and this step's edits touch only doc and comment lines.
 
-## 7. Report
+## 7. Rate the risk
 
-Name the fixed point. List the verified findings under `## Bugs`, `## Standards`, and `## Spec` when it ran, highest priority first within each axis. Keep the axes separate, because code can follow every rule and still implement the wrong thing. Under `## Docs fixed`, list each edited `path:line` with one line on what changed.
+Give the whole change one risk rating from 1 to 10: how likely merging it hurts users or systems, how badly, and how hard it is to undo. Weigh the verified findings, what the change touches (data or schema, deletes, auth, public APIs and configuration keys, concurrency, deploy order), its size, and how much of it tests cover.
 
-End with one line: `Patch is correct` when no Bugs finding is P0 or P1, else `Patch is incorrect`, then the finding count and the worst finding of each axis.
+- 1-3: contained. A revert fixes any damage.
+- 4-6: users can see wrong behavior until a fix ships.
+- 7-8: outage, security hole, or bad data that needs a hotfix or cleanup.
+- 9-10: likely irreversible data loss or breach.
+
+Completion: one rating, backed by the two or three facts that drive it most.
+
+## 8. Report
+
+Name the fixed point. List the verified findings under `## Bugs`, `## Standards`, and `## Spec` when it ran, highest priority first within each axis. Keep the axes separate, because code can follow every rule and still implement the wrong thing. Under `## Docs fixed`, list each edited `path:line` with one line on what changed. Under `## Risk`, give `<n>/10` and the facts that drive it, one line each.
+
+End with one line: `Patch is correct` when no Bugs finding is P0 or P1, else `Patch is incorrect`, then `Risk <n>/10`, the finding count, and the worst finding of each axis.

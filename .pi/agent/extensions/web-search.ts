@@ -1462,14 +1462,13 @@ function pidAlive(pid: number): boolean {
 
 const cloneCache = new Map<string, Promise<string>>();
 
-function execGitClone(args: string[], signal?: AbortSignal): Promise<void> {
+function execGitClone(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile(
       "git",
       args,
       {
         timeout: 30_000,
-        signal,
         env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo" },
       },
       (err) => (err ? reject(err) : resolve()),
@@ -1484,35 +1483,51 @@ async function cloneGitHubRepo(
   signal?: AbortSignal,
 ): Promise<string> {
   const key = ref ? `${owner}/${repo}@${ref}` : `${owner}/${repo}`;
-  const cached = cloneCache.get(key);
+  let clone = cloneCache.get(key);
 
-  if (cached) return cached;
+  if (!clone) {
+    clone = startClone(owner, repo, ref);
+    cloneCache.set(key, clone);
+    clone.catch(() => cloneCache.delete(key));
+  }
 
+  if (!signal) return clone;
+  signal.throwIfAborted();
+
+  let onAbort = () => {};
+
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+  });
+
+  signal.addEventListener("abort", onAbort, { once: true });
+
+  try {
+    return await Promise.race([clone, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function startClone(owner: string, repo: string, ref: string | undefined): Promise<string> {
   const localPath = join(GITHUB_CLONE_DIR, owner, ref ? `${repo}@${ref}` : repo);
 
-  const promise = (async () => {
-    if (existsSync(join(localPath, ".git"))) return localPath;
-    const args = ["clone", "--depth", "1", "--single-branch"];
+  if (existsSync(join(localPath, ".git"))) return localPath;
+  const args = ["clone", "--depth", "1", "--single-branch"];
 
-    if (ref) args.push("--branch", ref);
-    args.push(`https://github.com/${owner}/${repo}.git`, localPath);
+  if (ref) args.push("--branch", ref);
+  args.push(`https://github.com/${owner}/${repo}.git`, localPath);
 
-    try {
-      rmSync(localPath, { recursive: true, force: true });
-      mkdirSync(dirname(localPath), { recursive: true });
-      await execGitClone(args, signal);
-    } catch (err) {
-      rmSync(localPath, { recursive: true, force: true });
-      cloneCache.delete(key);
-      throw new Error(`git clone failed: ${errorMessage(err)}`);
-    }
+  try {
+    rmSync(localPath, { recursive: true, force: true });
+    mkdirSync(dirname(localPath), { recursive: true });
+    await execGitClone(args);
+  } catch (err) {
+    rmSync(localPath, { recursive: true, force: true });
+    throw new Error(`git clone failed: ${errorMessage(err)}`);
+  }
 
-    return localPath;
-  })();
-
-  cloneCache.set(key, promise);
-
-  return promise;
+  return localPath;
 }
 
 function resolveWithinRepo(root: string, rel: string): string | null {

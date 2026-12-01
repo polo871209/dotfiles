@@ -1,5 +1,11 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { type Component, type Input, Key, matchesKey } from "@earendil-works/pi-tui";
+import {
+  type Component,
+  type Focusable,
+  type Input,
+  Key,
+  matchesKey,
+} from "@earendil-works/pi-tui";
 import { buildQuestionnaire, COLLAPSED_HINT, type QuestionnairePropsAdapter } from "./dialog";
 import {
   type QuestionAnswer,
@@ -550,7 +556,7 @@ export class QuestionnaireSession {
   private readonly done: QuestionnaireSessionConfig["done"];
   private readonly keybindings: QuestionnaireSessionConfig["keybindings"];
 
-  readonly component: Component;
+  readonly component: Component & Focusable;
 
   constructor(config: QuestionnaireSessionConfig) {
     this.tui = config.tui;
@@ -570,7 +576,8 @@ export class QuestionnaireSession {
       getCurrentTab: () => this.state.currentTab,
     });
 
-    this.inlineInput = built.inlineInput;
+    const inlineInput = built.inlineInput;
+    this.inlineInput = inlineInput;
     this.viewAdapter = built.adapter;
 
     this.component = {
@@ -580,6 +587,12 @@ export class QuestionnaireSession {
           : built.render(width),
       invalidate: built.invalidate,
       handleInput: (data) => this.dispatch(data),
+      get focused() {
+        return inlineInput.focused;
+      },
+      set focused(value) {
+        inlineInput.focused = value;
+      },
     };
 
     this.viewAdapter.apply(this.state);

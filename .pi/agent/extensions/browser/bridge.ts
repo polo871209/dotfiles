@@ -44,7 +44,17 @@ export class BrowserUse {
 
   private constructor(private readonly child: ChildProcessWithoutNullStreams) {
     createInterface({ input: child.stdout }).on("line", (line) => {
-      const event = Value.Parse(Event, JSON.parse(line));
+      let event: Static<typeof Event>;
+
+      try {
+        event = Value.Parse(Event, JSON.parse(line));
+      } catch (error) {
+        this.settle((waiter) =>
+          waiter.reject(new Error(`browser-use sent an invalid event: ${line}`, { cause: error })),
+        );
+
+        return;
+      }
 
       if (event.type === "step") this.waiter?.onStep(event.text);
       else {
@@ -101,6 +111,8 @@ export class BrowserUse {
     onStep: (text: string) => void,
     signal?: AbortSignal,
   ): Promise<Outcome> {
+    signal?.throwIfAborted();
+
     if (this.exited) throw new Error("browser-use is not running.");
 
     if (this.waiter) throw new Error("browser-use is busy.");

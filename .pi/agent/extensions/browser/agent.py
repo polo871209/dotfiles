@@ -20,6 +20,7 @@ OAUTH_BETA = "oauth-2025-04-20"
 
 
 def send(**event):
+    event = {key: value for key, value in event.items() if value is not None}
     PROTOCOL.write(json.dumps(event) + "\n")
     PROTOCOL.flush()
 

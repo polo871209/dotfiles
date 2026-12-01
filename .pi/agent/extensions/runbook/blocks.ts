@@ -10,6 +10,7 @@ import { type StaticDecode, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import { run } from "../shared/exec";
 import { rexDoArgs } from "../shared/rex";
+import { INTERRUPTED } from "./card";
 
 const SCRIPT = path.join(import.meta.dirname, "rex.lua");
 const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "ksh", "nu"]);
@@ -495,6 +496,15 @@ export class Blocks {
 
     for (const [key, child] of this.runs) {
       const status = this.statuses.get(key);
+
+      if (status?.state === "inline")
+        this.onSettle(key, {
+          state: "exited",
+          took: Date.now() - status.since,
+          code: INTERRUPTED,
+          output: status.output,
+          transcript: "",
+        });
 
       if (status?.state === "inline" && status.block && status.placement !== "placed")
         spawn(

@@ -10,6 +10,11 @@ import {
 import {
   Container,
   Marked,
+  rgbColor,
+  styleText,
+  truncateToWidth,
+  TuiAltScreen,
+  visibleWidth,
   type Color,
   type Component,
   type EditorTheme,
@@ -18,15 +23,9 @@ import {
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
-  rgbColor,
-  styleText,
-  truncateToWidth,
-  TuiAltScreen,
-  visibleWidth,
 } from "@earendil-works/pi-tui";
-import { diagramKind, type MermaidArt, render, type Span } from "lovely-mermaid";
+import { diagramKind, render, type MermaidArt, type Span } from "lovely-mermaid";
 import { LINK_OPEN, LINK_READY } from "./shared/link";
-import { surviveReload } from "./shared/reload";
 import { HIDE_REST_OF_RUN } from "./shared/transcript";
 import { WORKING_FRAME_MS, workingFrames } from "./shared/working-indicator";
 
@@ -309,12 +308,9 @@ interface LinkRouter {
 }
 
 // Fullscreen pi-tui opens a clicked OSC 8 link through the TS-private
-// `TuiAltScreen.openUrl`, which has no extension hook. The router survives
-// /reload, so a reload swaps its emitter instead of wrapping openUrl twice.
-const linkRouters = surviveReload(
-  "dotfiles.pi.tui.linkRouters",
-  () => new WeakMap<TUI, LinkRouter>(),
-);
+// `TuiAltScreen.openUrl`, which has no extension hook.
+// Pi hands extensions a Proxy whose only write path to the real TUI is its `set` trap.
+const LINK_ROUTER: unique symbol = Symbol.for("dotfiles.pi.tui.linkRouter");
 
 const installLinkRouter = (tui: TUI, pi: ExtensionAPI) => {
   if (!(tui instanceof TuiAltScreen)) return;
@@ -322,16 +318,17 @@ const installLinkRouter = (tui: TUI, pi: ExtensionAPI) => {
 
   if (!openUrl) return;
   const emit = (url: string) => pi.events.emit(LINK_OPEN, url);
-  const router = linkRouters.get(tui);
+  const host: TuiAltScreen & { [LINK_ROUTER]?: LinkRouter } = tui;
+  const router = host[LINK_ROUTER];
 
   if (router) {
     router.emit = emit;
   } else {
     const created: LinkRouter = { emit };
-    linkRouters.set(tui, created);
-    Object.defineProperty(tui, "openUrl", {
-      value: (url: string) => (url.startsWith("pi-") ? created.emit(url) : openUrl(url)),
-    });
+    host[LINK_ROUTER] = created;
+    Reflect.set(tui, "openUrl", (url: string) =>
+      url.startsWith("pi-") ? created.emit(url) : openUrl(url),
+    );
   }
 
   pi.events.emit(LINK_READY, undefined);
@@ -468,13 +465,6 @@ const installWorking = (pi: ExtensionAPI) => {
   });
 
   pi.on("session_shutdown", async () => stop());
-};
-
-const installCollapsedTools = (pi: ExtensionAPI) => {
-  pi.on("session_start", async (_event, ctx) => {
-    if (ctx.mode !== "tui") return;
-    ctx.ui.setToolsExpanded(false);
-  });
 };
 
 const formatTokenCount = (n: number): string => {
@@ -722,5 +712,4 @@ export default function (pi: ExtensionAPI) {
   installRunHiding(pi, installEditor(pi, statuses));
   installFooter(pi, statuses);
   installWorking(pi);
-  installCollapsedTools(pi);
 }

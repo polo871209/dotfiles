@@ -7,15 +7,19 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { type Static, type TSchema, Type } from "typebox";
 import { Value } from "typebox/value";
 import type { Json } from "../shared/json.ts";
+import { surviveReload } from "../shared/reload.ts";
 import { type CdpEvent, DevtoolsRecorder } from "./devtools.ts";
 
 const USER_DATA_DIR = join(homedir(), "Library/Application Support/net.imput.helium");
 const DEVTOOLS_DOMAINS = ["Runtime", "Log", "Network"];
 
-const children = new Set<ChildProcess>();
+const children = surviveReload("browser-helium-children", () => {
+  const set = new Set<ChildProcess>();
+  process.on("exit", () => {
+    for (const child of set) child.kill();
+  });
 
-process.on("exit", () => {
-  for (const child of children) child.kill();
+  return set;
 });
 
 const CdpEventMessage = Type.Object({

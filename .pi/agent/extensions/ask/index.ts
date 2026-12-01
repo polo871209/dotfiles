@@ -6,10 +6,6 @@ import {
   buildQuestionnaireResponse,
   buildToolResult,
   formatAnswerScalar,
-  MAX_HEADER_LENGTH,
-  MAX_LABEL_LENGTH,
-  MAX_OPTIONS,
-  MAX_QUESTIONS,
   type QuestionnaireResult,
   QuestionnaireResultSchema,
   type QuestionParams,
@@ -17,29 +13,6 @@ import {
   validateQuestionnaire,
 } from "./schema";
 import { buildItemsForQuestion, QuestionnaireSession } from "./session";
-
-function capItems<T>(items: T[], max: number): T[] {
-  return items.length > max ? items.slice(0, max) : items;
-}
-
-function clamp(value: string, max: number): string {
-  const chars = Array.from(value);
-
-  if (chars.length <= max) return value;
-
-  return `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
-}
-
-const clampQuestions = ({ questions }: QuestionParams): QuestionParams => ({
-  questions: capItems(questions, MAX_QUESTIONS).map((q) => ({
-    ...q,
-    header: clamp(q.header, MAX_HEADER_LENGTH),
-    options: capItems(q.options, MAX_OPTIONS).map((o) => ({
-      ...o,
-      label: clamp(o.label, MAX_LABEL_LENGTH),
-    })),
-  })),
-});
 
 const renderQuestions = (params: Partial<QuestionParams>, theme: Theme, pad: number) => {
   const lines = (params.questions ?? []).flatMap((q) =>
@@ -78,11 +51,11 @@ function registerAskUserQuestionTool(pi: ExtensionAPI): void {
     name: "ask_user_question",
     label: "Ask User Question",
     description:
-      "Ask an interactive user to choose when a request needs a decision among multiple valid readings or directions. Not for answering the user's question, or when tools can determine the facts.",
+      "Ask an interactive user to choose when a request needs a decision among multiple valid readings or directions. Not for answering the user's question, or when tools can determine the facts. Before the call, answer the user's question first, then explain in a few sentences what you found and what the decision changes.",
     parameters: QuestionParamsSchema,
-    prepareArguments: (args) => clampQuestions(Value.Parse(QuestionParamsSchema, args)),
     outputSchema: QuestionnaireResultSchema,
     exposure: "model-only",
+    executionMode: "sequential",
     annotations: { readOnlyHint: true, openWorldHint: false },
     renderShell: "self",
     renderCall: (args, theme, context) => renderQuestions(args, theme, context.outputPad),

@@ -1,9 +1,9 @@
 import { type Static, Type } from "typebox";
 
-export const MAX_QUESTIONS = 4;
-export const MAX_OPTIONS = 4;
-export const MAX_HEADER_LENGTH = 16;
-export const MAX_LABEL_LENGTH = 60;
+const MAX_QUESTIONS = 4;
+const MAX_OPTIONS = 4;
+const MAX_HEADER_LENGTH = 16;
+const MAX_LABEL_LENGTH = 60;
 
 type RowKind = "option" | "other" | "next";
 
@@ -76,11 +76,13 @@ const QuestionSchema = Type.Object({
     description: "The full question, ending with a question mark.",
   }),
   header: Type.String({
+    maxLength: MAX_HEADER_LENGTH,
     description: `Short tag shown next to the question, at most ${MAX_HEADER_LENGTH} characters, such as "Auth method".`,
   }),
   options: Type.Array(
     Type.Object({
       label: Type.String({
+        maxLength: MAX_LABEL_LENGTH,
         description: `Option text, 1 to 5 words, at most ${MAX_LABEL_LENGTH} characters. Put a recommended option first and end its label with "(Recommended)". "Other", "Type something.", and "Next" are reserved.`,
       }),
       description: Type.String({
@@ -88,6 +90,8 @@ const QuestionSchema = Type.Object({
       }),
     }),
     {
+      minItems: 1,
+      maxItems: MAX_OPTIONS,
       description: `1 to ${MAX_OPTIONS} distinct choices. The user can always type a free-text answer instead.`,
     },
   ),
@@ -100,6 +104,8 @@ const QuestionSchema = Type.Object({
 
 export const QuestionParamsSchema = Type.Object({
   questions: Type.Array(QuestionSchema, {
+    minItems: 1,
+    maxItems: MAX_QUESTIONS,
     description: `1 to ${MAX_QUESTIONS} questions.`,
   }),
 });
@@ -110,8 +116,6 @@ export type QuestionParams = Static<typeof QuestionParamsSchema>;
 
 const QuestionnaireErrorSchema = Type.Union([
   Type.Literal("no_ui"),
-  Type.Literal("no_questions"),
-  Type.Literal("empty_options"),
   Type.Literal("duplicate_question"),
   Type.Literal("duplicate_option_label"),
   Type.Literal("reserved_label"),
@@ -141,14 +145,6 @@ type QuestionnaireError = Static<typeof QuestionnaireErrorSchema>;
 type ValidationResult = { ok: true } | { ok: false; error: QuestionnaireError; message: string };
 
 export function validateQuestionnaire(typed: QuestionParams): ValidationResult {
-  if (typed.questions.length === 0) {
-    return {
-      ok: false,
-      error: "no_questions",
-      message: "Error: At least one question is required",
-    };
-  }
-
   const seenQuestions = new Set<string>();
 
   for (const q of typed.questions) {
@@ -164,14 +160,6 @@ export function validateQuestionnaire(typed: QuestionParams): ValidationResult {
   }
 
   for (const q of typed.questions) {
-    if (q.options.length === 0) {
-      return {
-        ok: false,
-        error: "empty_options",
-        message: "Error: Each question requires at least one option",
-      };
-    }
-
     const seenLabels = new Set<string>();
 
     for (const o of q.options) {

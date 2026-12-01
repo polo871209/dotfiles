@@ -460,16 +460,11 @@ export default function (pi: ExtensionAPI) {
     name: TOOL,
     label: "Runbook",
     description:
-      "Hand shell commands to the user to run themselves, such as production writes or commands that need their credentials. The user sees each step with buttons to run it, send it to a Rex terminal block, or copy it, and can hand a failed step's output back to you. Call it as the last action of the turn, after the explanation. One step is one unit the user runs at once. To fix a step the user handed back, show only the fixed step, and it takes the failed step's place in the same runbook.",
+      "Hand shell commands to the user to run themselves, such as production writes or commands that need their credentials. The user can hand a failed step's output back to you. Before the call, answer the user's question first, then explain in a few sentences what the steps do and why they are needed. Call it as the last action of the turn. One step is one unit the user runs at once. To fix a step the user handed back, show only the fixed step, and it takes the failed step's place in the same runbook.",
     parameters: RunbookParams,
     exposure: "model-only",
     renderShell: "self",
-    annotations: {
-      readOnlyHint: false,
-      openWorldHint: false,
-      destructiveHint: false,
-      idempotentHint: true,
-    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
     async execute(id, params, _signal, _onUpdate, ctx) {
       if (ctx.mode !== "tui")
         return {
@@ -597,117 +592,122 @@ export default function (pi: ExtensionAPI) {
     };
 
     let screen: TUI | undefined;
-    await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
-      screen = tui;
-      select(tui, index, -1);
+    await ctx.ui.custom<void>(
+      (tui, theme, keybindings, done) => {
+        screen = tui;
+        select(tui, index, -1);
 
-      const close = () => {
-        onSettled = undefined;
-        done();
-      };
+        const close = () => {
+          onSettled = undefined;
+          done();
+        };
 
-      const passed = (step: Step): boolean => {
-        const status = blocks?.status(step.key);
-
-        return status !== undefined && status.state !== "inline" && !failed(status);
-      };
-
-      const selectNextUnrun = () => {
-        const unrun = steps
-          .map((candidate, i) => ({ candidate, i }))
-          .filter(({ candidate }) => !blocks?.status(candidate.key));
-
-        const target = unrun.find(({ i }) => i > index) ?? unrun.at(0);
-
-        if (target) select(tui, target.i, target.i > index ? 1 : -1);
-      };
-
-      onSettled = (key) => {
-        if (steps.every(passed)) close();
-        else if (steps[index].key === key && passed(steps[index])) selectNextUnrun();
-      };
-
-      const hints = (step: Step): string => {
-        const status = blocks?.status(step.key);
-
-        if (status?.state === "inline")
-          return {
-            detached:
-              "type to answer in a floating block · ctrl+c stop · ctrl+o place block · esc close",
-            floating: "type in the floating block · ctrl+c stop · ctrl+o place block · esc close",
-            placed: "type in the placed block · ctrl+c stop · esc close",
-          }[status.placement];
-
-        if (!blocks) return "⏎ copy · ↑↓ move · esc close";
-        const run = status ? "R run again" : "i run inline";
-
-        const fix = failed(status)
-          ? "d ask agent to fix · "
-          : status?.state === "exited"
-            ? `l ${attached.has(step.key) ? "detach" : "attach"} log · `
-            : "";
-
-        return `${fix}${run} · s send to block · ⏎ copy · ↑↓ move · esc close`;
-      };
-
-      return {
-        render(width: number): string[] {
-          const step = steps[index];
-
-          return [
-            ` ${theme.fg("accent", theme.bold(`Step ${index + 1}/${steps.length}`))}  ${preview(step.title ?? step.code)}${note ? `  ${theme.fg(note.color, note.text)}` : ""}`,
-            theme.fg("dim", ` ${hints(step)}`),
-          ].map((line) => truncateToWidth(line, width));
-        },
-        handleInput(data: string): void {
-          const step = steps[index];
+        const passed = (step: Step): boolean => {
           const status = blocks?.status(step.key);
 
-          if (status?.state === "inline") {
-            if (matchesKey(data, "ctrl+c")) void act(step, "stop");
-            else if (matchesKey(data, "ctrl+o")) void act(step, "place");
-            else if (matchesKey(data, "escape")) close();
-            else {
-              const bytes = terminalBytes(data);
+          return status !== undefined && status.state !== "inline" && !failed(status);
+        };
 
-              if (!bytes) return;
-              blocks?.write(step.key, bytes).catch((e) => ctx.ui.notify(errorMessage(e), "error"));
+        const selectNextUnrun = () => {
+          const unrun = steps
+            .map((candidate, i) => ({ candidate, i }))
+            .filter(({ candidate }) => !blocks?.status(candidate.key));
 
-              if (status.placement === "detached") void act(step, "float");
-            }
-          } else if (keybindings.matches(data, "tui.select.cancel") || data === "q") close();
-          else if (keybindings.matches(data, "tui.select.up") || data === "k")
-            select(tui, Math.max(0, index - 1), -1);
-          else if (keybindings.matches(data, "tui.select.down") || data === "j")
-            select(tui, Math.min(steps.length - 1, index + 1), 1);
-          else if (/^[1-9]$/.test(data) && Number(data) <= steps.length)
-            select(tui, Number(data) - 1, Number(data) - 1 > index ? 1 : -1);
-          else if (keybindings.matches(data, "tui.select.confirm"))
-            void act(step, "copy").then((ok) => {
-              if (!ok) return;
-              note = { text: "✓ copied", color: "success" };
+          const target = unrun.find(({ i }) => i > index) ?? unrun.at(0);
+
+          if (target) select(tui, target.i, target.i > index ? 1 : -1);
+        };
+
+        onSettled = (key) => {
+          if (steps.every(passed)) close();
+          else if (steps[index].key === key && passed(steps[index])) selectNextUnrun();
+        };
+
+        const hints = (step: Step): string => {
+          const status = blocks?.status(step.key);
+
+          if (status?.state === "inline")
+            return {
+              detached:
+                "type to answer in a floating block · ctrl+c stop · ctrl+o place block · esc close",
+              floating: "type in the floating block · ctrl+c stop · ctrl+o place block · esc close",
+              placed: "type in the placed block · ctrl+c stop · esc close",
+            }[status.placement];
+
+          if (!blocks) return "⏎ copy · ↑↓ move · esc close";
+          const run = status ? "R run again" : "i run inline";
+
+          const fix = failed(status)
+            ? "d ask agent to fix · "
+            : status?.state === "exited"
+              ? `l ${attached.has(step.key) ? "detach" : "attach"} log · `
+              : "";
+
+          return `${fix}${run} · s send to block · ⏎ copy · ↑↓ move · esc close`;
+        };
+
+        return {
+          render(width: number): string[] {
+            const step = steps[index];
+
+            return [
+              ` ${theme.fg("accent", theme.bold(`Step ${index + 1}/${steps.length}`))}  ${preview(step.title ?? step.code)}${note ? `  ${theme.fg(note.color, note.text)}` : ""}`,
+              theme.fg("dim", ` ${hints(step)}`),
+            ].map((line) => truncateToWidth(line, width));
+          },
+          handleInput(data: string): void {
+            const step = steps[index];
+            const status = blocks?.status(step.key);
+
+            if (status?.state === "inline") {
+              if (matchesKey(data, "ctrl+c")) void act(step, "stop");
+              else if (matchesKey(data, "ctrl+o")) void act(step, "place");
+              else if (matchesKey(data, "escape")) close();
+              else {
+                const bytes = terminalBytes(data);
+
+                if (!bytes) return;
+                blocks
+                  ?.write(step.key, bytes)
+                  .catch((e) => ctx.ui.notify(errorMessage(e), "error"));
+
+                if (status.placement === "detached") void act(step, "float");
+              }
+            } else if (keybindings.matches(data, "tui.select.cancel") || data === "q") close();
+            else if (keybindings.matches(data, "tui.select.up") || data === "k")
+              select(tui, Math.max(0, index - 1), -1);
+            else if (keybindings.matches(data, "tui.select.down") || data === "j")
+              select(tui, Math.min(steps.length - 1, index + 1), 1);
+            else if (/^[1-9]$/.test(data) && Number(data) <= steps.length)
+              select(tui, Number(data) - 1, Number(data) - 1 > index ? 1 : -1);
+            else if (keybindings.matches(data, "tui.select.confirm"))
+              void act(step, "copy").then((ok) => {
+                if (!ok) return;
+                note = { text: "✓ copied", color: "success" };
+                tui.requestRender();
+              });
+            else if (!blocks) return;
+            else if (data === "s")
+              void act(step, "send").then(
+                (ok) => ok && selectedKey === step.key && selectNextUnrun(),
+              );
+            else if (data === "i" && status) {
+              note = { text: "already ran · R runs it again", color: "warning" };
               tui.requestRender();
-            });
-          else if (!blocks) return;
-          else if (data === "s")
-            void act(step, "send").then(
-              (ok) => ok && selectedKey === step.key && selectNextUnrun(),
-            );
-          else if (data === "i" && status) {
-            note = { text: "already ran · R runs it again", color: "warning" };
-            tui.requestRender();
-          } else if (data === "i" || data === "R" || matchesKey(data, "shift+r"))
-            void runInline(step);
-          else if (data === "l" && status?.state === "exited" && !failed(status))
-            void act(step, "log").then(() => tui.requestRender());
-          else if (data === "d" && failed(status)) {
-            close();
-            askAgent(ctx, step);
-          }
-        },
-        invalidate() {},
-      };
-    });
+            } else if (data === "i" || data === "R" || matchesKey(data, "shift+r"))
+              void runInline(step);
+            else if (data === "l" && status?.state === "exited" && !failed(status))
+              void act(step, "log").then(() => tui.requestRender());
+            else if (data === "d" && failed(status)) {
+              close();
+              askAgent(ctx, step);
+            }
+          },
+          invalidate() {},
+        };
+      },
+      { blocked: { kind: "question", message: "Run the runbook steps" } },
+    );
     onSettled = undefined;
     selectedKey = selectedCard = undefined;
     screen?.invalidate();

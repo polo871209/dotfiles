@@ -153,7 +153,12 @@ local function edits_for_uri(edit, uri)
     return 0
 end
 
-function M.rename(file, line, symbol, new_name)
+local function ms_until(deadline)
+    local sec, usec = vim.uv.gettimeofday()
+    return deadline - (sec * 1000 + math.floor(usec / 1000))
+end
+
+function M.rename(file, line, symbol, new_name, deadline)
     if not new_name or new_name == '' then return { ok = false, error = 'new_name is required' } end
     local b, missing = open_buf(file)
     if not b then return { ok = false, error = missing } end
@@ -178,6 +183,7 @@ function M.rename(file, line, symbol, new_name)
         enc = client.offset_encoding or enc
     end
 
+    if ms_until(deadline) <= 0 then return { ok = false, error = 'timed out before applying the rename' } end
     local ok2, apply_err = pcall(vim.lsp.util.apply_workspace_edit, edit, enc)
     if not ok2 then return { ok = false, error = 'failed to apply workspace edit: ' .. tostring(apply_err) } end
 
@@ -190,7 +196,7 @@ function M.rename(file, line, symbol, new_name)
         table.insert(out_files, { file = f, edits = n })
         local nbuf = vim.uri_to_bufnr(uri)
         if vim.api.nvim_buf_is_valid(nbuf) then
-            pcall(function() require('autoformat').format(nbuf) end)
+            pcall(function() require('autoformat').format(nbuf, math.max(0, ms_until(deadline))) end)
             vim.api.nvim_buf_call(nbuf, function() vim.cmd 'silent! write' end)
             bufs[f] = nbuf
             mtimes[f] = file_mtime(f)

@@ -232,7 +232,7 @@ function persist(sessionId: string, type: string, data: PersistedEntry): void {
 
 let persistResult: ((id: string, value: JsonValue) => void) | undefined;
 
-function hydrateResultStore(entries: readonly SessionEntry[]): void {
+function hydrateResultStore(entries: readonly SessionEntry[]): Map<string, RunEntry> {
   for (const entry of customEntries<ResultEntry>(entries, RESULT_ENTRY_TYPE)) {
     if (entry.data?.id) resultStore.set(entry.data.id, entry.data.value);
   }
@@ -246,8 +246,12 @@ function hydrateResultStore(entries: readonly SessionEntry[]): void {
   interruptedRuns.clear();
 
   for (const run of lastRun.values()) {
-    if (run.status === "running" && !runsStore.has(run.id)) interruptedRuns.set(run.id, run);
+    const lost = run.status === "running" || run.error === INTERRUPTED_ERROR;
+
+    if (lost && !runsStore.has(run.id)) interruptedRuns.set(run.id, run);
   }
+
+  return lastRun;
 }
 
 const INTERRUPTED_ERROR =
@@ -857,7 +861,7 @@ async function runInRex(
   progress.status = "done";
 
   return {
-    content: [{ type: "text", text: finalText }],
+    content: [{ type: "text", text: runPayload(target, finalText) }],
     details: { ...progress },
   };
 }
@@ -1034,9 +1038,53 @@ export default function (pi: ExtensionAPI) {
     sink.sessionId = ctx.sessionManager.getSessionId();
     sink.userAborted = false;
 
-    if (event.reason !== "startup" && event.reason !== "reload") resultStore.clear();
+    if (event.reason !== "startup" && event.reason !== "reload")
+      for (const id of resultStore.keys()) if (!runsStore.has(id)) resultStore.delete(id);
     const branch = ctx.sessionManager.getBranch();
-    hydrateResultStore(branch);
+    const lastRun = hydrateResultStore(branch);
+
+    const sessionId = ctx.sessionManager.getSessionId();
+
+    for (const record of runsStore.values()) {
+      const finishedWhileAway =
+        record.sessionId === sessionId &&
+        record.progress.status !== "running" &&
+        lastRun.get(record.id)?.status === "running";
+
+      if (!finishedWhileAway) continue;
+      const value = resultStore.get(record.id);
+
+      if (value !== undefined)
+        persist(record.sessionId, RESULT_ENTRY_TYPE, { id: record.id, value });
+      persist(record.sessionId, RUN_ENTRY_TYPE, {
+        id: record.id,
+        agent: record.progress.agent,
+        status: record.progress.status,
+        error: record.progress.error,
+      });
+      queueNotice("done", record);
+    }
+
+    const lost = [...interruptedRuns.values()].filter((run) => run.status === "running");
+
+    if (lost.length > 0) {
+      for (const run of lost)
+        persist(sessionId, RUN_ENTRY_TYPE, {
+          ...run,
+          status: "failed",
+          error: INTERRUPTED_ERROR,
+        });
+      const names = lost.map((run) => `${run.id} (${run.agent})`).join(", ");
+      pi.sendMessage(
+        {
+          customType: "subagent-interrupted",
+          content: `Subagent runs ${names}: ${INTERRUPTED_ERROR}`,
+          display: false,
+        },
+        { deliverAs: "nextTurn" },
+      );
+      ctx.ui.notify(`pi stopped during subagent runs ${names}. Their work may be partial.`, "warning");
+    }
 
     if (branch.some((e) => isCustom(e, RUN_ENTRY_TYPE) || isCustom(e, RESULT_ENTRY_TYPE)))
       offerManage();

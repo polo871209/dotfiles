@@ -669,6 +669,7 @@ export default function (pi: ExtensionAPI) {
     name: TOOL_NAME,
     label: "Worktree",
     defaultActive: false,
+    executionMode: "sequential",
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -770,7 +771,7 @@ export default function (pi: ExtensionAPI) {
           session,
           branch,
           wt.path,
-          ["pi", "--", task.startsWith("@") ? ` ${task}` : task],
+          ["pi", "--", /^[@/]/.test(task) ? ` ${task}` : task],
           signal,
         );
 

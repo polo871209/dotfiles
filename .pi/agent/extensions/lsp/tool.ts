@@ -190,10 +190,11 @@ async function runDocumentSymbols(
   });
 }
 
+const RENAME_WRITE_BUDGET_MS = 20_000;
+
 async function runRename(
   params: LspParams,
   ctx: ExtensionToolContext,
-  signal: AbortSignal | undefined,
   onUpdate: AgentToolUpdateCallback | undefined,
 ): Promise<AgentToolResult<LspDetails>> {
   if (!params.file) return toolError('LSP error: action "rename" requires file');
@@ -202,10 +203,12 @@ async function runRename(
 
   if (!params.new_name) return toolError('LSP error: action "rename" requires new_name');
   const file = toAbs(normalizeAtPath(params.file), ctx.cwd);
-  const args = [file, params.line, params.symbol ?? "", params.new_name];
+  const writeDeadline = Date.now() + RENAME_WRITE_BUDGET_MS;
+  const args = [file, params.line, params.symbol ?? "", params.new_name, writeDeadline];
 
+  // Msgpack-RPC cannot cancel a request, so an abort would let the rename save files after the tool returned.
   return withFileMutationQueue(file, () =>
-    withDriver(ctx, "rename", args, RenameResult, signal, onUpdate, (res, cwd) => {
+    withDriver(ctx, "rename", args, RenameResult, undefined, onUpdate, (res, cwd) => {
       const files = res.files ?? [];
       const lines = [`Renamed ${res.edit_count ?? 0} edit(s) across ${files.length} file(s):`];
 
@@ -330,6 +333,7 @@ type LspParams = Static<typeof parameters>;
 export const lspTool = defineTool({
   name: "lsp",
   label: "LSP",
+  executionMode: "sequential",
   annotations: {
     readOnlyHint: false,
     destructiveHint: true,
@@ -386,7 +390,7 @@ async function dispatch(
     case "restart":
       return runRestart(ctx, signal, onUpdate);
     case "rename":
-      return runRename(p, ctx, signal, onUpdate);
+      return runRename(p, ctx, onUpdate);
     case "document_symbols":
       return runDocumentSymbols(p, ctx, signal, onUpdate);
     case "diagnostics":

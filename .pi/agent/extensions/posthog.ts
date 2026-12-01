@@ -192,6 +192,7 @@ export default function (pi: ExtensionAPI) {
 
   const flush = async (ctx: ExtensionContext, timeoutMs: number) => {
     if (!queue.length) return;
+    const ui = ctx.hasUI ? ctx.ui : undefined;
     const batch = queue;
     queue = [];
 
@@ -210,9 +211,9 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    if (reportedFailure || !ctx.hasUI) return;
+    if (reportedFailure || !ui) return;
     reportedFailure = true;
-    ctx.ui.notify(
+    ui.notify(
       `posthog: upload rejected: HTTP ${res.status} ${await res.text().catch(() => "")}`,
       "warning",
     );

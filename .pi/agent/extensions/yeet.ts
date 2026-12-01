@@ -1,38 +1,31 @@
-import { contentText } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { errorMessage } from "./shared/error";
 import { sideChannelComplete } from "./shared/llm";
 import { resultCard, stepsWidget } from "./shared/progress";
+import { runMarks } from "./shared/run-marks";
 
 const MAX_BODY_LINES = 2;
 
-const YEET_MSG_TYPE = "yeet-marker";
+const YEET_ENTRY_TYPE = "yeet";
 const YEET_WIDGET_KEY = "yeet-progress";
+
+type Result = { ok: boolean; text: string };
 
 const CONVENTIONAL_SUBJECT =
   /^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\([\w.-]+\))?!?:\s/i;
 
 export default function (pi: ExtensionAPI) {
-  pi.registerMessageRenderer<{ ok: boolean }>(YEET_MSG_TYPE, (message, opts, theme) =>
-    resultCard(
-      "yeet",
-      message.details?.ok !== false,
-      contentText(message.content),
-      theme,
-      opts.outputPad,
-    ),
+  pi.registerEntryRenderer<Result>(
+    YEET_ENTRY_TYPE,
+    (entry, _options, theme) =>
+      entry.data && resultCard("yeet", entry.data.ok, entry.data.text, theme, 1),
   );
 
-  const report = (ok: boolean, content: string) =>
-    pi.sendMessage<{ ok: boolean }>(
-      {
-        customType: YEET_MSG_TYPE,
-        content: content.split("\n").slice(-30).join("\n"),
-        display: true,
-        details: { ok },
-      },
-      { triggerTurn: false },
-    );
+  const report = (ok: boolean, text: string) =>
+    pi.appendEntry<Result>(YEET_ENTRY_TYPE, {
+      ok,
+      text: text.split("\n").slice(-30).join("\n"),
+    });
 
   const failureOutput = (r: { stdout: string; stderr: string }) =>
     [r.stdout, r.stderr].flatMap((s) => s.trim() || []).join("\n") || "(no output)";
@@ -269,7 +262,12 @@ Return the raw commit message, starting with the subject line.`,
   };
 
   let running: AbortController | undefined;
+  const marks = runMarks(pi, "yeet-run");
   pi.on("session_shutdown", () => running?.abort());
+  pi.on("session_start", (_event, ctx) => {
+    if (marks.takeInterrupted(ctx))
+      ctx.ui.notify("/yeet stopped before it finished. Check git status.", "warning");
+  });
 
   const runYeet = async (args: string, ctx: ExtensionContext) => {
     if (running) {
@@ -280,6 +278,7 @@ Return the raw commit message, starting with the subject line.`,
 
     const controller = new AbortController();
     running = controller;
+    marks.start();
 
     try {
       await commitAndPush(args, ctx, controller.signal);
@@ -289,7 +288,11 @@ Return the raw commit message, starting with the subject line.`,
       }
     } finally {
       running = undefined;
-      ctx.ui.setWidget(YEET_WIDGET_KEY, undefined);
+
+      if (!controller.signal.aborted) {
+        marks.end();
+        ctx.ui.setWidget(YEET_WIDGET_KEY, undefined);
+      }
     }
   };
 

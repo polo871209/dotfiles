@@ -74,6 +74,19 @@ local function try_format(bufnr, budget_ms)
     return ok and autoformat.format(bufnr, budget_ms)
 end
 
+local function now_ms()
+    local sec, usec = vim.uv.gettimeofday()
+    return sec * 1000 + math.floor(usec / 1000)
+end
+
+local function ms_until(deadline) return math.max(0, deadline - now_ms()) end
+
+-- Msgpack-RPC cannot cancel a request, so a write after the client gave up at `deadline` would change the file unseen.
+local function save_or_revert(bufnr, deadline)
+    local cmd = now_ms() < deadline and 'silent! write' or 'silent! edit!'
+    pcall(vim.api.nvim_buf_call, bufnr, function() vim.cmd(cmd) end)
+end
+
 local function dedupe_files(files)
     local seen = {}
     local out = {}
@@ -86,7 +99,7 @@ local function dedupe_files(files)
     return out
 end
 
-function M.format(files, timeout_ms)
+function M.format(files, deadline)
     local formatted = {}
     for _, file in ipairs(dedupe_files(files)) do
         if vim.uv.fs_stat(file) then
@@ -94,10 +107,8 @@ function M.format(files, timeout_ms)
             local bufnr = vim.api.nvim_get_current_buf()
             PiDaemon.touch(bufnr)
             pcall(function() vim.cmd 'filetype detect' end)
-            if try_format(bufnr, timeout_ms) then
-                pcall(function()
-                    vim.api.nvim_buf_call(bufnr, function() vim.cmd 'silent! write' end)
-                end)
+            if try_format(bufnr, ms_until(deadline)) then
+                save_or_revert(bufnr, deadline)
                 table.insert(formatted, vim.api.nvim_buf_get_name(bufnr))
             end
         end
@@ -105,14 +116,15 @@ function M.format(files, timeout_ms)
     return { formatted = formatted }
 end
 
-function M.run(files)
-    local formatted = {}
+function M.run(files, deadline)
     local bufs = {}
 
     for _, file in ipairs(dedupe_files(files)) do
         if vim.uv.fs_stat(file) then
             local file_started = vim.uv.now()
-            local function remaining() return math.max(0, PER_FILE_BUDGET_MS - (vim.uv.now() - file_started)) end
+            local function remaining()
+                return math.min(math.max(0, PER_FILE_BUDGET_MS - (vim.uv.now() - file_started)), ms_until(deadline))
+            end
             vim.cmd('silent! edit ' .. vim.fn.fnameescape(file))
             local bufnr = vim.api.nvim_get_current_buf()
             PiDaemon.touch(bufnr)
@@ -130,18 +142,15 @@ function M.run(files)
 
             local fixed = apply_code_actions(bufnr, remaining)
             local refmt = try_format(bufnr, remaining())
-            if fixed or refmt then pcall(function()
-                vim.api.nvim_buf_call(bufnr, function() vim.cmd 'silent! write' end)
-            end) end
-            if fixed or refmt then table.insert(formatted, vim.api.nvim_buf_get_name(bufnr)) end
+            if fixed or refmt then save_or_revert(bufnr, deadline) end
 
             PiDaemon.pull_diagnostics(bufnr)
         end
     end
 
-    vim.wait(SETTLE_MS, function() return false end, 50)
+    vim.wait(math.min(SETTLE_MS, ms_until(deadline)), function() return false end, 50)
 
-    local out = { formatted = formatted, diagnostics = {} }
+    local out = { diagnostics = {} }
     for _, bufnr in ipairs(bufs) do
         if vim.api.nvim_buf_is_valid(bufnr) then vim.list_extend(out.diagnostics, PiDaemon.diagnostics(bufnr)) end
     end
