@@ -1,4 +1,4 @@
-// The Rex terminal font, FiraCode Nerd Font Mono, lacks most Unicode symbols, so icons come from its one-cell Material Design set.
+// Nerd Font Material Design icons, because the Rex terminal font draws each of them in one cell.
 export const icon = {
   autoFix: "\u{F0068}",
   check: "\u{F012C}",

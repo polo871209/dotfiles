@@ -92,6 +92,10 @@ clang-format = "latest"
 prek = "latest"
 semgrep = "latest"
 
+# Fonts
+# macOS loads fonts only from Font Book folders, so copy them out of the mise install.
+"github:anomalyco/openmono" = { version = "latest", asset_pattern = "OpenMonoNerd-*.zip", postinstall = 'cp -f "$MISE_TOOL_INSTALL_PATH"/ttf/*.ttf ~/Library/Fonts/' }
+
 # Other
 "github:yt-dlp/yt-dlp" = "latest"
 "npm:@earendil-works/pi-coding-agent" = "latest"

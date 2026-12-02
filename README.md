@@ -51,7 +51,10 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
 
    ```bash
    rex terminfo setup
+   just rex-settings-load
    ```
+
+   `just rex-settings-load` restarts Rex with the settings in [rex/settings.json](rex/settings.json), such as the font, theme, and compact layout. After you change a Rex setting, run `just rex-settings-save` and commit the file. It saves only the settings that the file already lists, and it names any other new Rex setting so that you can add it.
 
 6. Set up GitHub over SSH. When `gh auth login` asks, upload the new key:
 
