@@ -677,7 +677,7 @@ action {
 }
 
 rex.bind('shift+cmd+k', 'client.palette.toggle')
-rex.bind('ctrl+alt+shift+cmd+b', 'client.sidebar.toggle')
+rex.bind('ctrl+alt+shift+cmd+s', 'client.sidebar.toggle')
 rex.bind('cmd+k', 'session_picker')
 rex.bind('ctrl+m', 'mdview')
 rex.bind('ctrl+shift+m', 'mdview', { float = true })

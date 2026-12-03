@@ -1,22 +1,23 @@
-import { execFile, type ExecFileException } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { execFile } from "node:child_process";
 import { lookup as dnsLookup } from "node:dns/promises";
 import {
-  existsSync,
-  readFileSync,
-  readdirSync,
-  statSync,
-  rmSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readSync,
   closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
   realpathSync,
+  rmSync,
+  statSync,
 } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { join, dirname, extname, resolve as resolvePath, sep as pathSep } from "node:path";
+import { dirname, extname, join, sep as pathSep, resolve as resolvePath } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
 import type {
   ClassifierApi,
   ClassifierBoolQuestion,
@@ -43,9 +44,7 @@ const MAX_REDIRECTS = 5;
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
-const ACCEPT_HTML = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8";
-
-const DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/";
+const ACCEPT_PAGE = "text/markdown,text/html;q=0.9,application/xhtml+xml;q=0.9,*/*;q=0.8";
 
 const GH_TIMEOUT_MS = 20_000;
 const MAX_ISSUE_COMMENT_CHARS = 4_000;
@@ -53,7 +52,6 @@ const MAX_ISSUE_COMMENT_CHARS = 4_000;
 const GITHUB_CLONE_DIR = join(tmpdir(), `pi-github-repos-${process.pid}`);
 const MAX_TREE_ENTRIES = 200;
 const MAX_FILE_CHARS = 30_000;
-const YT_DLP_TIMEOUT_MS = 90_000;
 
 const turndown = new TurndownService({
   headingStyle: "atx",
@@ -186,7 +184,7 @@ async function assertSafeUrl(rawUrl: string): Promise<URL> {
 async function fetchSafely(
   rawUrl: string,
   signal?: AbortSignal,
-  accept: string = ACCEPT_HTML,
+  accept: string = ACCEPT_PAGE,
 ): Promise<{ res: Response; finalUrl: string }> {
   let current = await assertSafeUrl(rawUrl);
 
@@ -296,6 +294,16 @@ function isoDate(raw: string | undefined): string | undefined {
 
 class RetryableSearchError extends Error {}
 
+class UnreadablePageError extends Error {}
+
+async function httpError(res: Response, prefix: string): Promise<Error> {
+  const detail = `${prefix} error ${res.status}: ${(await res.text()).slice(0, 300)}`;
+
+  return res.status === 429 || res.status >= 500
+    ? new RetryableSearchError(detail)
+    : new Error(detail);
+}
+
 type FetchMode = "readable" | "raw";
 
 const McpPayload = Type.Object({
@@ -307,10 +315,17 @@ const McpPayload = Type.Object({
         ),
       ),
       isError: Type.Optional(Type.Boolean()),
+      _meta: Type.Optional(
+        Type.Object({
+          "ai.exa/usage": Type.Optional(Type.Object({ costDollars: Type.Number() })),
+        }),
+      ),
     }),
   ),
   error: Type.Optional(Type.Object({ message: Type.Optional(Type.String()) })),
 });
+
+const exaSpend = new AsyncLocalStorage<{ usd: number }>();
 
 type McpPayload = Static<typeof McpPayload>;
 
@@ -349,18 +364,32 @@ const ParallelResults = Type.Object({
   ),
 });
 
+const JinaPage = Type.Object({
+  data: Type.Object({
+    title: Type.Optional(Type.String()),
+    content: Type.Optional(Type.String()),
+    httpStatus: Type.Optional(Type.Number()),
+  }),
+});
+
+function exaAuth(): Record<string, string> {
+  return process.env.EXA_API_KEY ? { "x-api-key": process.env.EXA_API_KEY } : {};
+}
+
 async function callMcpTool(
   endpoint: string,
   label: string,
   name: string,
   args: Json,
   signal?: AbortSignal,
+  auth: Record<string, string> = {},
 ): Promise<string> {
   const res = await fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
+      ...auth,
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
@@ -371,12 +400,7 @@ async function callMcpTool(
     signal: withTimeout(signal),
   });
 
-  if (!res.ok) {
-    const detail = `${label} search error ${res.status}: ${(await res.text()).slice(0, 300)}`;
-    throw res.status === 429 || res.status >= 500
-      ? new RetryableSearchError(detail)
-      : new Error(detail);
-  }
+  if (!res.ok) throw await httpError(res, label);
 
   const body = await res.text();
 
@@ -403,18 +427,20 @@ async function callMcpTool(
     } catch {}
   }
 
-  if (!payload) throw new Error(`${label} search returned an empty response`);
+  if (!payload) throw new Error(`${label} returned an empty response`);
 
-  if (payload.error)
-    throw new Error(`${label} search error: ${payload.error.message ?? "unknown"}`);
+  if (payload.error) throw new Error(`${label} error: ${payload.error.message ?? "unknown"}`);
+  const spend = exaSpend.getStore();
+
+  if (spend) spend.usd += payload.result?._meta?.["ai.exa/usage"]?.costDollars ?? 0;
   const text = payload.result?.content?.find((c) => c.type === "text" && c.text)?.text;
 
   if (payload.result?.isError) {
-    const detail = `${label} search error: ${(text ?? "unknown").slice(0, 300)}`;
+    const detail = `${label} error: ${(text ?? "unknown").slice(0, 300)}`;
     throw /rate|limit|429/i.test(detail) ? new RetryableSearchError(detail) : new Error(detail);
   }
 
-  if (!text) throw new Error(`${label} search returned no content`);
+  if (!text) throw new Error(`${label} returned no content`);
 
   return text;
 }
@@ -462,10 +488,11 @@ async function exaAdvancedSearch(
   const response = parseResults(
     await callMcpTool(
       `${EXA_MCP_URL}?tools=web_search_advanced_exa`,
-      "Exa",
+      "Exa search",
       "web_search_advanced_exa",
       args,
       signal,
+      exaAuth(),
     ),
     ExaResults,
     "Exa search",
@@ -483,52 +510,6 @@ async function exaAdvancedSearch(
   return requireResults(results, "Exa search");
 }
 
-async function exaBasicSearch(
-  query: string,
-  numResults: number,
-  filters: SearchFilters,
-  signal?: AbortSignal,
-): Promise<SearchResult[]> {
-  const results = (
-    await callMcpTool(
-      EXA_MCP_URL,
-      "Exa",
-      "web_search_exa",
-      { query: withSiteOperators(query, filters), numResults },
-      signal,
-    )
-  )
-    .split(/(?=^Title: )/m)
-    .filter((b) => b.trim())
-    .map((block): SearchResult => {
-      const textStart = block.indexOf("\nText: ");
-      let content = "";
-
-      if (textStart >= 0) {
-        content = block.slice(textStart + 7);
-      } else {
-        const hlMatch = block.match(/\nHighlights:\s*\n/);
-
-        if (hlMatch?.index != null) content = block.slice(hlMatch.index + hlMatch[0].length);
-      }
-
-      content = content
-        .replace(/\n---\s*$/, "")
-        .trim()
-        .slice(0, EXA_TEXT_CHARS);
-
-      return {
-        title: block.match(/^Title: (.+)/m)?.[1]?.trim() ?? "",
-        url: block.match(/^URL: (.+)/m)?.[1]?.trim() ?? "",
-        published: isoDate(block.match(/^Published: (.+)/m)?.[1]),
-        content,
-      };
-    })
-    .filter((r) => r.url);
-
-  return requireResults(results, "Exa search");
-}
-
 async function parallelSearch(
   query: string,
   numResults: number,
@@ -538,7 +519,7 @@ async function parallelSearch(
   const response = parseResults(
     await callMcpTool(
       "https://search.parallel.ai/mcp",
-      "Parallel",
+      "Parallel search",
       "web_search",
       { objective: query, search_queries: [withSiteOperators(query, filters)] },
       signal,
@@ -558,88 +539,6 @@ async function parallelSearch(
     .slice(0, numResults);
 
   return requireResults(results, "Parallel search");
-}
-
-let duckDuckGoQueue: Promise<unknown> = Promise.resolve();
-let duckDuckGoBlockedUntil = 0;
-
-function duckDuckGoSearch(
-  query: string,
-  numResults: number,
-  filters: SearchFilters,
-  signal?: AbortSignal,
-): Promise<SearchResult[]> {
-  const run = duckDuckGoQueue.then(() => duckDuckGoRequest(query, numResults, filters, signal));
-  duckDuckGoQueue = run.catch(() => {}).then(() => sleep(2_000));
-
-  return run;
-}
-
-async function duckDuckGoRequest(
-  query: string,
-  numResults: number,
-  filters: SearchFilters,
-  signal?: AbortSignal,
-): Promise<SearchResult[]> {
-  signal?.throwIfAborted();
-
-  if (Date.now() < duckDuckGoBlockedUntil)
-    throw new Error(
-      `DuckDuckGo bot check, paused for ${Math.ceil((duckDuckGoBlockedUntil - Date.now()) / 60_000)} min`,
-    );
-  const url = new URL(DUCKDUCKGO_URL);
-  url.searchParams.set("q", withSiteOperators(query, filters));
-
-  if (filters.recency) url.searchParams.set("df", filters.recency[0]);
-
-  const res = await fetch(url, {
-    headers: { "User-Agent": USER_AGENT, Accept: "text/html" },
-    signal: withTimeout(signal),
-  });
-
-  if (!res.ok)
-    throw new Error(`DuckDuckGo search error ${res.status}: ${(await res.text()).slice(0, 200)}`);
-
-  const { document } = parseHTML(await readBoundedText(res, MAX_RESPONSE_BYTES));
-
-  if (res.status === 202 || document.querySelector(".anomaly-modal__box, #challenge-form")) {
-    duckDuckGoBlockedUntil = Date.now() + 5 * 60_000;
-    throw new Error("DuckDuckGo bot check, paused for 5 min");
-  }
-
-  const results: SearchResult[] = [];
-
-  for (const container of document.querySelectorAll(".result")) {
-    if (container.classList.contains("result--ad")) continue;
-    const anchor = container.querySelector(".result__a");
-    const title = anchor?.textContent?.trim() ?? "";
-    const href = anchor?.getAttribute("href")?.trim();
-
-    if (!title || !href) continue;
-    let target: string;
-
-    try {
-      const link = new URL(href, DUCKDUCKGO_URL);
-      const destination = new URL(link.searchParams.get("uddg") ?? link.href);
-
-      if (destination.protocol !== "http:" && destination.protocol !== "https:") continue;
-      target = destination.href;
-    } catch {
-      continue;
-    }
-
-    results.push({
-      title,
-      url: target,
-      content: container.querySelector(".result__snippet")?.textContent?.trim() ?? "",
-    });
-
-    if (results.length >= numResults) break;
-  }
-
-  if (results.length === 0) throw new Error("DuckDuckGo returned no parseable results");
-
-  return results;
 }
 
 function dedupKey(raw: string) {
@@ -703,9 +602,7 @@ async function runSearch(
 
   for (const [index, provider] of [
     { name: "exa", run: exaAdvancedSearch },
-    { name: "exa-basic", run: exaBasicSearch },
     { name: "parallel", run: parallelSearch },
-    { name: "duckduckgo", run: duckDuckGoSearch },
   ].entries()) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -923,17 +820,62 @@ function sliceWithContinuation(content: string, offset: number) {
   };
 }
 
+function indexesOf(haystack: string, needle: string): number[] {
+  const found: number[] = [];
+
+  for (let i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + needle.length))
+    found.push(i);
+
+  return found;
+}
+
+function foldForFind(text: string): { folded: string; origin: number[] } {
+  let folded = "";
+  const origin: number[] = [];
+
+  for (let i = 0; i < text.length; i++) {
+    const lower = text[i].toLowerCase();
+
+    if (lower === "*" || lower === "`") continue;
+
+    if (/[\s_-]/.test(lower)) {
+      if (folded.endsWith(" ")) continue;
+      folded += " ";
+      origin.push(i);
+      continue;
+    }
+
+    folded += lower;
+    origin.push(...Array<number>(lower.length).fill(i));
+  }
+
+  return { folded, origin };
+}
+
 function findPassages(content: string, needles: string[]): string {
   const terms = [...new Set(needles.flatMap((n) => n.trim() || []))];
   const lower = content.toLowerCase();
+  let page: ReturnType<typeof foldForFind> | undefined;
   const hits: Array<{ start: number; end: number; term: number }> = [];
   terms.forEach((term, t) => {
-    const needle = term.toLowerCase();
+    let spans = indexesOf(lower, term.toLowerCase()).map((i) => [i, i + term.length]);
 
-    for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + needle.length)) {
+    if (spans.length === 0) {
+      page ??= foldForFind(content);
+      const { origin } = page;
+      const needle = foldForFind(term).folded.trim();
+
+      if (needle)
+        spans = indexesOf(page.folded, needle).map((i) => [
+          origin[i],
+          origin[i + needle.length - 1] + 1,
+        ]);
+    }
+
+    for (const [start, end] of spans) {
       hits.push({
-        start: Math.max(0, i - 400),
-        end: Math.min(content.length, i + needle.length + 400),
+        start: Math.max(0, start - 400),
+        end: Math.min(content.length, end + 400),
         term: t,
       });
     }
@@ -1034,21 +976,29 @@ function extractFallbackContent(document: Document): string {
 
 async function fetchReadable(
   url: string,
-  signal?: AbortSignal,
-  mode: FetchMode = "readable",
+  signal: AbortSignal | undefined,
+  mode: FetchMode,
+  metaRedirects = 0,
 ): Promise<{ title: string; content: string }> {
   const { res, finalUrl } = await fetchSafely(
     url,
     signal,
-    mode === "raw" ? "application/json,text/plain;q=0.9,*/*;q=0.8" : ACCEPT_HTML,
+    mode === "raw" ? "application/json,text/plain;q=0.9,*/*;q=0.8" : ACCEPT_PAGE,
   );
 
-  const reject = async (message: string): Promise<never> => {
+  const reject = async (error: Error): Promise<never> => {
     await res.body?.cancel();
-    throw new Error(message);
+    throw error;
   };
 
-  if (!res.ok) await reject(`HTTP ${res.status}: ${res.statusText}`);
+  if (!res.ok) {
+    const message = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
+    await reject(
+      res.status === 404 || res.status === 410
+        ? new Error(message)
+        : new UnreadablePageError(message),
+    );
+  }
 
   const contentType = res.headers.get("content-type") ?? "";
   const baseType = contentType.split(";")[0].trim().toLowerCase();
@@ -1061,7 +1011,9 @@ async function fetchReadable(
   const contentLength = res.headers.get("content-length");
 
   if (contentLength && Number(contentLength) > maxBytes) {
-    await reject(`Response too large (${Math.round(Number(contentLength) / 1024 / 1024)}MB)`);
+    await reject(
+      new Error(`Response too large (${Math.round(Number(contentLength) / 1024 / 1024)}MB)`),
+    );
   }
 
   if (isPdf) return pdfToMarkdown(await readBounded(res, maxBytes), finalUrl);
@@ -1076,7 +1028,7 @@ async function fetchReadable(
       "application/x-7z-compressed",
     ].includes(baseType)
   ) {
-    await reject(`Unsupported content type: ${baseType || "unknown"}`);
+    await reject(new Error(`Unsupported content type: ${baseType || "unknown"}`));
   }
 
   const text = await readBoundedText(res, MAX_RESPONSE_BYTES);
@@ -1086,6 +1038,15 @@ async function fetchReadable(
   }
 
   const { document } = parseHTML(text);
+
+  const refreshTarget = [...document.querySelectorAll("meta[http-equiv]")]
+    .find((meta) => meta.getAttribute("http-equiv")?.toLowerCase() === "refresh")
+    ?.getAttribute("content")
+    ?.match(/url\s*=\s*['"]?([^'";]+)/i)?.[1];
+
+  if (refreshTarget && metaRedirects < MAX_REDIRECTS)
+    return fetchReadable(new URL(refreshTarget, finalUrl).href, signal, mode, metaRedirects + 1);
+
   absolutizeUrls(document, finalUrl);
   const documentTitle = document.querySelector("title")?.textContent?.trim() ?? "";
   // Readability mutates the document it parses, so the fallback works on a
@@ -1101,9 +1062,77 @@ async function fetchReadable(
   absolutizeUrls(raw, finalUrl);
   const fallback = extractFallbackContent(raw);
 
-  if (!fallback) throw new Error("Could not extract readable content from page");
+  if (!fallback) throw new UnreadablePageError("no readable content in the page");
 
   return { title: documentTitle || url, content: fallback };
+}
+
+async function exaRead(
+  url: string,
+  signal?: AbortSignal,
+): Promise<{ title: string; content: string }> {
+  const text = await callMcpTool(
+    `${EXA_MCP_URL}?tools=web_fetch_exa`,
+    "Exa fetch",
+    "web_fetch_exa",
+    { urls: [url], maxCharacters: 1_000_000 },
+    signal,
+    exaAuth(),
+  );
+
+  const header = /^# (.*)\nURL: .*\n(?:[A-Z]\w*: .*\n)*\n/.exec(text);
+
+  return { title: header?.[1] || url, content: header ? text.slice(header[0].length) : text };
+}
+
+async function jinaRead(
+  url: string,
+  signal?: AbortSignal,
+): Promise<{ title: string; content: string }> {
+  const res = await fetch(`https://r.jina.ai/${url}`, {
+    headers: { Accept: "application/json" },
+    signal: withTimeout(signal),
+  });
+
+  if (!res.ok) throw await httpError(res, "Jina");
+  const { data } = parseResults(await res.text(), JinaPage, "Jina");
+
+  if (data.httpStatus && data.httpStatus >= 400) throw new Error(`HTTP ${data.httpStatus}`);
+
+  if (!data.content?.trim() || /^just a moment/i.test(data.title ?? ""))
+    throw new Error("bot check or empty page");
+
+  return { title: data.title || url, content: data.content };
+}
+
+async function fetchPage(
+  url: string,
+  signal: AbortSignal | undefined,
+  mode: FetchMode,
+): Promise<{ title: string; content: string }> {
+  try {
+    return await fetchReadable(url, signal, mode);
+  } catch (err) {
+    const readerMayHelp =
+      err instanceof UnreadablePageError || (err instanceof Error && isTransient(err));
+
+    if (mode === "raw" || signal?.aborted || !readerMayHelp) throw err;
+    const failures = [`direct: ${errorMessage(err)}`];
+
+    for (const [name, read] of [
+      ["exa", exaRead],
+      ["jina", jinaRead],
+    ] as const) {
+      try {
+        return await read(url, signal);
+      } catch (readerErr) {
+        if (signal?.aborted) throw readerErr;
+        failures.push(`${name}: ${errorMessage(readerErr)}`);
+      }
+    }
+
+    throw new Error(failures.join("; "));
+  }
 }
 
 function parseYouTubeVideoId(rawUrl: string): string | null {
@@ -1142,15 +1171,6 @@ function parseYouTubeVideoId(rawUrl: string): string | null {
   return null;
 }
 
-class CommandError extends Error {
-  constructor(
-    message: string,
-    readonly code: ExecFileException["code"],
-  ) {
-    super(message);
-  }
-}
-
 function execCapture(
   file: string,
   args: string[],
@@ -1162,53 +1182,12 @@ function execCapture(
       file,
       args,
       { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024, signal },
-      (err, stdout, stderr) => {
-        if (err) {
-          const detail = stderr
-            .split(/\r?\n/)
-            .map((l) => l.replace(/^ERROR:\s*/, "").trim())
-            .filter(Boolean)
-            .pop();
-
-          reject(
-            new CommandError(
-              detail ? `${file}: ${detail}` : `${file} failed: ${err.message}`,
-              err.code,
-            ),
-          );
-
-          return;
-        }
-
-        resolve({ stdout, stderr });
-      },
+      (err, stdout, stderr) =>
+        err
+          ? reject(new Error(`${file}: ${stderr.trim().split("\n").at(-1) || err.message}`))
+          : resolve({ stdout, stderr }),
     );
   });
-}
-
-function vttToText(raw: string): string {
-  const out: string[] = [];
-  let previous = "";
-
-  for (const rawLine of raw.split(/\r?\n/)) {
-    if (/^(WEBVTT|NOTE|STYLE|REGION)\b/.test(rawLine)) continue;
-
-    if (/^(Kind|Language):/.test(rawLine)) continue;
-
-    if (rawLine.includes("-->")) continue;
-
-    if (/^\d+$/.test(rawLine.trim())) continue;
-
-    const line = decodeEntities(rawLine.replace(/<[^>]*>/g, ""))
-      .replace(/\s+/g, " ")
-      .trim();
-
-    if (!line || line === previous) continue;
-    out.push(line);
-    previous = line;
-  }
-
-  return out.join(" ").replace(/\s+/g, " ").trim();
 }
 
 function decodeEntities(text: string): string {
@@ -1222,149 +1201,99 @@ function decodeEntities(text: string): string {
     .replace(/&amp;/g, "&");
 }
 
-async function downloadSubtitleFile(
-  dir: string,
-  videoId: string,
-  langs: string,
-  signal?: AbortSignal,
-): Promise<string | null> {
-  await execCapture(
-    "yt-dlp",
-    [
-      "--skip-download",
-      "--write-subs",
-      "--write-auto-subs",
-      "--write-info-json",
-      "--sub-format",
-      "vtt",
-      "--sub-langs",
-      langs,
-      "--no-playlist",
-      "--no-warnings",
-      "--no-progress",
-      "-o",
-      join(dir, "sub"),
-      `https://www.youtube.com/watch?v=${videoId}`,
-    ],
-    YT_DLP_TIMEOUT_MS,
-    signal,
-  );
-
-  const best = readdirSync(dir)
-    .filter((f) => f.endsWith(".vtt"))
-    .sort()
-    .sort((a, b) => a.length - b.length)[0];
-
-  return best ? join(dir, best) : null;
-}
-
-async function fallbackSubLang(videoId: string, signal?: AbortSignal): Promise<string | null> {
-  const { stdout } = await execCapture(
-    "yt-dlp",
-    [
-      "--list-subs",
-      "--skip-download",
-      "--no-playlist",
-      "--no-warnings",
-      `https://www.youtube.com/watch?v=${videoId}`,
-    ],
-    YT_DLP_TIMEOUT_MS,
-    signal,
-  );
-
-  const manual: string[] = [];
-  const automatic: string[] = [];
-  let bucket: string[] | null = null;
-
-  for (const line of stdout.split(/\r?\n/)) {
-    if (line.startsWith("[info] Available automatic captions")) {
-      bucket = automatic;
-      continue;
-    }
-
-    if (line.startsWith("[info] Available subtitles")) {
-      bucket = manual;
-      continue;
-    }
-
-    if (line.startsWith("[")) {
-      bucket = null;
-      continue;
-    }
-
-    const code = line.match(/^([A-Za-z0-9_-]{2,})\s+\S/)?.[1];
-
-    if (!bucket || !code || code === "Language" || code === "live_chat") continue;
-    bucket.push(code);
-  }
-
-  return (
-    manual.find((c) => c.endsWith("-orig")) ??
-    automatic.find((c) => c.endsWith("-orig")) ??
-    manual[0] ??
-    automatic[0] ??
-    null
-  );
-}
-
-const VideoInfo = Type.Object({
-  title: Type.Optional(Type.String()),
-  channel: Type.Optional(Type.String()),
-  duration_string: Type.Optional(Type.String()),
+const InnertubePlayer = Type.Object({
+  playabilityStatus: Type.Optional(
+    Type.Object({ status: Type.String(), reason: Type.Optional(Type.String()) }),
+  ),
+  videoDetails: Type.Optional(
+    Type.Object({
+      title: Type.Optional(Type.String()),
+      author: Type.Optional(Type.String()),
+      lengthSeconds: Type.Optional(Type.String()),
+    }),
+  ),
+  captions: Type.Optional(
+    Type.Object({
+      playerCaptionsTracklistRenderer: Type.Object({
+        captionTracks: Type.Optional(
+          Type.Array(
+            Type.Object({
+              baseUrl: Type.String(),
+              languageCode: Type.String(),
+              kind: Type.Optional(Type.String()),
+            }),
+          ),
+        ),
+      }),
+    }),
+  ),
 });
 
-function readVideoMetadata(dir: string): Static<typeof VideoInfo> {
-  const infoFile = readdirSync(dir).find((f) => f.endsWith(".info.json"));
-
-  if (!infoFile) return {};
-
-  try {
-    const info = JSON.parse(readFileSync(join(dir, infoFile), "utf-8"));
-
-    return Value.Check(VideoInfo, info) ? info : {};
-  } catch {
-    return {};
-  }
-}
-
-async function fetchYouTubeTranscript(
+// The Android client returns caption URLs without the proof-of-origin token the web client needs.
+// Source: https://github.com/jdepoix/youtube-transcript-api/blob/master/youtube_transcript_api/_transcripts.py
+async function fetchInnertubeTranscript(
   videoId: string,
   signal?: AbortSignal,
 ): Promise<{ title: string; content: string }> {
-  const dir = mkdtempSync(join(tmpdir(), "pi-youtube-"));
+  const res = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": "com.google.android.youtube/20.10.38 (Linux; U; Android 14)",
+    },
+    body: JSON.stringify({
+      context: {
+        client: { clientName: "ANDROID", clientVersion: "20.10.38", androidSdkVersion: 34 },
+      },
+      videoId,
+    }),
+    signal: withTimeout(signal),
+  });
 
-  try {
-    let subtitleFile = await downloadSubtitleFile(dir, videoId, "en-orig,en,en-US,en-GB", signal);
+  if (!res.ok) throw await httpError(res, "YouTube player");
+  const player = parseResults(await res.text(), InnertubePlayer, "YouTube player");
+  const playability = player.playabilityStatus;
 
-    if (!subtitleFile) {
-      const fallbackLang = await fallbackSubLang(videoId, signal);
+  if (playability?.status !== "OK")
+    throw new Error(playability?.reason ?? `video is ${playability?.status ?? "unplayable"}`);
+  const tracks = player.captions?.playerCaptionsTracklistRenderer.captionTracks ?? [];
+  const english = tracks.filter((t) => t.languageCode.startsWith("en"));
 
-      if (fallbackLang)
-        subtitleFile = await downloadSubtitleFile(dir, videoId, fallbackLang, signal);
-    }
+  const track =
+    english.find((t) => t.kind !== "asr") ??
+    english[0] ??
+    tracks.find((t) => t.kind === "asr") ??
+    tracks[0];
 
-    if (!subtitleFile) throw new Error("no subtitles or auto-captions available for this video");
+  if (!track) throw new Error("no subtitles or auto-captions available for this video");
+  const captionsUrl = new URL(track.baseUrl);
+  captionsUrl.searchParams.delete("fmt");
+  const captions = await fetch(captionsUrl, { signal: withTimeout(signal) });
 
-    const transcript = vttToText(readFileSync(subtitleFile, "utf-8"));
+  if (!captions.ok) throw await httpError(captions, "YouTube captions");
 
-    if (!transcript) throw new Error("subtitle track was empty");
+  const transcript = [...(await captions.text()).matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)]
+    .flatMap((m) => decodeEntities(decodeEntities(m[1])).replace(/\s+/g, " ").trim() || [])
+    .join(" ");
 
-    const info = readVideoMetadata(dir);
+  if (!transcript) throw new Error("subtitle track was empty");
+  const seconds = Number(player.videoDetails?.lengthSeconds);
 
-    return {
-      title: info.title ?? `YouTube ${videoId}`,
-      content: `${[
-        info.channel === undefined ? null : `Channel: ${info.channel}`,
-        info.duration_string === undefined ? null : `Duration: ${info.duration_string}`,
-        `Transcript language: ${subtitleFile.match(/\.([A-Za-z0-9_-]+)\.vtt$/)?.[1] ?? "unknown"}`,
-        "Timestamps removed.",
-      ]
-        .filter(Boolean)
-        .join("\n")}\n\n${transcript}`,
-    };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const details = player.videoDetails;
+
+  return {
+    title: details?.title ?? `YouTube ${videoId}`,
+    content: [
+      details?.author && `Channel: ${details.author}`,
+      seconds && `Duration: ${new Date(seconds * 1000).toISOString().slice(11, 19)}`,
+      `Transcript language: ${track.languageCode}${track.kind === "asr" ? " (auto-generated)" : ""}`,
+      "Timestamps removed.",
+      "",
+      transcript,
+    ]
+      .filter((line) => typeof line === "string")
+      .join("\n"),
+  };
 }
 
 interface GitHubUrlInfo {
@@ -1462,16 +1391,24 @@ function pidAlive(pid: number): boolean {
 
 const cloneCache = new Map<string, Promise<string>>();
 
-function execGitClone(args: string[]): Promise<void> {
+function execClone(file: "git" | "gh", args: readonly string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile(
-      "git",
+      file,
       args,
       {
         timeout: 30_000,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "echo" },
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_ASKPASS: "echo",
+          GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
+        },
       },
-      (err) => (err ? reject(err) : resolve()),
+      (err, _stdout, stderr) =>
+        err
+          ? reject(new Error(`${file}: ${stderr.trim().split("\n").at(-1) || err.message}`))
+          : resolve(),
     );
   });
 }
@@ -1513,21 +1450,27 @@ async function startClone(owner: string, repo: string, ref: string | undefined):
   const localPath = join(GITHUB_CLONE_DIR, owner, ref ? `${repo}@${ref}` : repo);
 
   if (existsSync(join(localPath, ".git"))) return localPath;
-  const args = ["clone", "--depth", "1", "--single-branch"];
+  const gitArgs = ["--depth", "1", "--single-branch", ...(ref ? ["--branch", ref] : [])];
+  mkdirSync(dirname(localPath), { recursive: true });
+  const failures: string[] = [];
 
-  if (ref) args.push("--branch", ref);
-  args.push(`https://github.com/${owner}/${repo}.git`, localPath);
+  for (const [file, args] of [
+    ["git", ["clone", ...gitArgs, `https://github.com/${owner}/${repo}.git`, localPath]],
+    ["gh", ["repo", "clone", `${owner}/${repo}`, localPath, "--", ...gitArgs]],
+  ] as const) {
+    rmSync(localPath, { recursive: true, force: true });
 
-  try {
-    rmSync(localPath, { recursive: true, force: true });
-    mkdirSync(dirname(localPath), { recursive: true });
-    await execGitClone(args);
-  } catch (err) {
-    rmSync(localPath, { recursive: true, force: true });
-    throw new Error(`git clone failed: ${errorMessage(err)}`);
+    try {
+      await execClone(file, args);
+
+      return localPath;
+    } catch (err) {
+      failures.push(errorMessage(err));
+    }
   }
 
-  return localPath;
+  rmSync(localPath, { recursive: true, force: true });
+  throw new Error(`clone failed: ${failures.join("; ")}`);
 }
 
 function resolveWithinRepo(root: string, rel: string): string | null {
@@ -1728,6 +1671,60 @@ function describeGithubPath(root: string, info: GitHubUrlInfo): string {
   return lines.join("\n");
 }
 
+interface GitHubActionsRef {
+  repo: string;
+  run: string;
+  job?: string;
+}
+
+function parseGitHubActionsUrl(rawUrl: string): GitHubActionsRef | null {
+  let url: URL;
+
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+
+  if (url.hostname.toLowerCase() !== "github.com") return null;
+  const match = /^\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)(?:\/job\/(\d+))?/.exec(url.pathname);
+
+  return match ? { repo: match[1], run: match[2], job: match[3] } : null;
+}
+
+async function fetchGitHubActions(
+  ref: GitHubActionsRef,
+  signal?: AbortSignal,
+): Promise<{ title: string; content: string }> {
+  if (ref.job) {
+    const { stdout } = await execCapture(
+      "gh",
+      ["api", "--allow-escape-sequences", `repos/${ref.repo}/actions/jobs/${ref.job}/logs`],
+      GH_TIMEOUT_MS,
+      signal,
+    );
+
+    return {
+      title: `${ref.repo} job ${ref.job} log`,
+      content: stripVTControlCharacters(stdout)
+        .replace(/^\uFEFF/, "")
+        .replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /gm, ""),
+    };
+  }
+
+  const { stdout } = await execCapture(
+    "gh",
+    ["run", "view", ref.run, "-R", ref.repo],
+    GH_TIMEOUT_MS,
+    signal,
+  );
+
+  return {
+    title: `${ref.repo} run ${ref.run}`,
+    content: `${stdout.trim()}\n\n[For one job's log, fetch https://github.com/${ref.repo}/actions/runs/${ref.run}/job/<ID>]`,
+  };
+}
+
 interface GitHubIssueRef {
   owner: string;
   repo: string;
@@ -1847,12 +1844,15 @@ async function fetchOne(
 
   if (videoId) {
     try {
-      return await fetchYouTubeTranscript(videoId, signal);
+      return await fetchInnertubeTranscript(videoId, signal);
     } catch (err) {
-      if (!(err instanceof CommandError && err.code === "ENOENT"))
-        throw new Error(`YouTube transcript failed: ${errorMessage(err)}`);
+      throw new Error(`YouTube transcript failed: ${errorMessage(err)}`);
     }
   }
+
+  const actionsRef = mode === "raw" ? null : parseGitHubActionsUrl(url);
+
+  if (actionsRef) return fetchGitHubActions(actionsRef, signal);
 
   const issueRef = mode === "raw" ? null : parseGitHubIssueUrl(url);
 
@@ -1863,6 +1863,7 @@ async function fetchOne(
   }
 
   const gh = mode === "raw" ? null : parseGitHubUrl(url);
+  let cloneFailure: string | undefined;
 
   if (gh && !gh.refIsFullSha) {
     try {
@@ -1870,10 +1871,16 @@ async function fetchOne(
         title: gh.path ? `${gh.owner}/${gh.repo} - ${gh.path}` : `${gh.owner}/${gh.repo}`,
         content: describeGithubPath(await cloneGitHubRepo(gh.owner, gh.repo, gh.ref, signal), gh),
       };
-    } catch {}
+    } catch (err) {
+      cloneFailure = errorMessage(err);
+    }
   }
 
-  return fetchReadable(url, signal, mode);
+  try {
+    return await fetchPage(url, signal, mode);
+  } catch (err) {
+    throw cloneFailure ? new Error(`${cloneFailure}; page: ${errorMessage(err)}`) : err;
+  }
 }
 
 interface CachedExtraction {
@@ -2054,7 +2061,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerTool<
     typeof searchParams,
-    { queries?: string[]; totalResults?: number; providers?: string[] }
+    { queries?: string[]; totalResults?: number; providers?: string[]; costUsd?: number }
   >({
     name: "web_search",
     label: "Web Search",
@@ -2101,51 +2108,45 @@ export default function (pi: ExtensionAPI) {
       const ranker = await findRanker(ctx);
       const filters = buildFilters(params.domains ?? [], params.recency);
 
-      const queryResults = await mapLimit(queryList, 4, async (query): Promise<QueryOutcome> => {
-        try {
-          const { results, provider } = await runSearch(
-            query,
-            ranker ? Math.min(numResults * 2, RERANK_MAX_CANDIDATES) : numResults,
-            filters,
-            signal,
-          );
+      const spend = { usd: 0 };
 
-          const ranked = await rerankResults(
-            ctx,
-            provider === "duckduckgo" ? undefined : ranker,
-            query,
-            dedupResults(results),
-            signal,
-          );
+      const queryResults = await exaSpend.run(spend, () =>
+        mapLimit(queryList, 4, async (query): Promise<QueryOutcome> => {
+          try {
+            const { results, provider } = await runSearch(
+              query,
+              ranker ? Math.min(numResults * 2, RERANK_MAX_CANDIDATES) : numResults,
+              filters,
+              signal,
+            );
 
-          const shown = ranked.results.slice(0, numResults);
+            const ranked = await rerankResults(ctx, ranker, query, dedupResults(results), signal);
 
-          return {
-            query,
-            results: shown,
-            dropped: shown.length < numResults ? ranked.dropped : 0,
-            provider,
-            error: null,
-            usage: ranked.usage,
-          };
-        } catch (err) {
-          return {
-            query,
-            results: [],
-            dropped: 0,
-            provider: "none",
-            error: errorMessage(err),
-            usage: undefined,
-          };
-        }
-      });
+            const shown = ranked.results.slice(0, numResults);
+
+            return {
+              query,
+              results: shown,
+              dropped: shown.length < numResults ? ranked.dropped : 0,
+              provider,
+              error: null,
+              usage: ranked.usage,
+            };
+          } catch (err) {
+            return {
+              query,
+              results: [],
+              dropped: 0,
+              provider: "none",
+              error: errorMessage(err),
+              usage: undefined,
+            };
+          }
+        }),
+      );
 
       let output = "";
       let totalResults = 0;
-
-      if (queryResults.some((r) => r.provider === "duckduckgo"))
-        output +=
-          "Note: fallback search for at least one query. Snippets are shorter than usual, so fetch a result before concluding.\n\n";
 
       const structured: {
         query: string;
@@ -2202,6 +2203,7 @@ export default function (pi: ExtensionAPI) {
           queries: queryList,
           totalResults,
           providers: [...new Set(queryResults.map((r) => r.provider))],
+          costUsd: spend.usd,
         },
         usage: usages.length ? usages.reduce(addUsage) : undefined,
         structuredContent: { queries: structured },
@@ -2210,11 +2212,11 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
-  pi.registerTool<typeof fetchParams, { urls?: string[]; ok?: number }>({
+  pi.registerTool<typeof fetchParams, { urls?: string[]; ok?: number; costUsd?: number }>({
     name: "fetch_content",
     label: "Fetch Content",
     description:
-      "Fetch web content as markdown. A PDF returns its text by page. A GitHub code link returns a local path to read files from. A GitHub issue or pull link returns the thread with its comments. A video link returns the transcript. For PR diffs, checks, or review threads, use github_pr instead.",
+      "Fetch web content as markdown. A PDF returns its text by page. A GitHub code link returns a local path to read files from. A GitHub issue or pull link returns the thread with its comments. A GitHub Actions run link returns its jobs, and a job link returns its log. A video link returns the transcript. For PR diffs, checks, or review threads, use github_pr instead.",
     annotations: {
       readOnlyHint: false,
       destructiveHint: false,
@@ -2249,22 +2251,26 @@ export default function (pi: ExtensionAPI) {
 
       if (urlList.length === 0) return missingInput("url", "urls");
 
-      const results = await mapLimit(urlList, 3, async (url): Promise<FetchedPage> => {
-        try {
-          const { title, content } = await fetchOneCached(url, signal, params.mode ?? "readable");
+      const spend = { usd: 0 };
 
-          return {
-            url,
-            title,
-            content: params.find?.length
-              ? findPassages(content, params.find)
-              : withContinuationFooter(content, Math.max(Math.floor(params.offset ?? 0), 0), url),
-            error: null,
-          };
-        } catch (err) {
-          return { url, title: "", content: "", error: errorMessage(err) };
-        }
-      });
+      const results = await exaSpend.run(spend, () =>
+        mapLimit(urlList, 3, async (url): Promise<FetchedPage> => {
+          try {
+            const { title, content } = await fetchOneCached(url, signal, params.mode ?? "readable");
+
+            return {
+              url,
+              title,
+              content: params.find?.length
+                ? findPassages(content, params.find)
+                : withContinuationFooter(content, Math.max(Math.floor(params.offset ?? 0), 0), url),
+              error: null,
+            };
+          } catch (err) {
+            return { url, title: "", content: "", error: errorMessage(err) };
+          }
+        }),
+      );
 
       return {
         content: [
@@ -2279,7 +2285,7 @@ export default function (pi: ExtensionAPI) {
               .join("\n\n---\n\n"),
           },
         ],
-        details: { urls: urlList, ok: results.filter((r) => !r.error).length },
+        details: { urls: urlList, ok: results.filter((r) => !r.error).length, costUsd: spend.usd },
         structuredContent: { pages: results },
         isError: results.every((r) => r.error),
       };

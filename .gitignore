@@ -28,3 +28,6 @@ zprompt/target/
 hex/AGENTS.md
 hex/hex.d.ts
 hex/tsconfig.json
+
+# Machine secrets for the global mise environment
+mise/config.local.toml

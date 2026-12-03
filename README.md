@@ -5,7 +5,7 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
 ## Main tools
 
 - Agent: [pi](https://pi.dev/), with [my extensions](.pi/agent/extensions/AGENTS.md)
-- Terminal: [Rex](https://www.superlogical.com/rex/docs/installation)
+- Terminal: [Rex](https://www.superlogical.com/rex)
 - Editor: [Neovim](https://neovim.io/)
 - Prompt: [zprompt](zprompt/)
 - Completion: [Carapace](https://carapace.sh/)
@@ -47,7 +47,7 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
    atuin setup
    ```
 
-5. Install [Rex](https://www.superlogical.com/rex/docs/installation). In a Rex terminal, run:
+5. Open Rex. In a Rex terminal, run:
 
    ```bash
    rex terminfo setup

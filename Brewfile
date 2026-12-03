@@ -21,6 +21,7 @@ cask "polo871209/nanocast/nanocast"
 cask "obsidian"
 cask "orbstack"
 cask "pdfcraft"
+cask "rex-app"
 cask "crmne/tap/spotifast"
 cask "zen"
 mas "LINE", id: 539883307

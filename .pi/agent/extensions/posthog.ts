@@ -55,6 +55,8 @@ const ToolResult = Type.Object({
   ),
 });
 
+const PaidToolResult = Type.Object({ details: Type.Object({ costUsd: Type.Number() }) });
+
 function readToken() {
   const path = join(getAgentDir(), "posthog.json");
 
@@ -331,6 +333,9 @@ export default function (pi: ExtensionAPI) {
       $ai_model: ctx.model?.id,
       $ai_provider: ctx.model?.provider,
       thinking_level: pi.getThinkingLevel(),
+      cost_usd: Value.Check(PaidToolResult, event.result)
+        ? event.result.details.costUsd
+        : undefined,
       ...resultSize(Value.Check(ToolResult, event.result) ? event.result.content : []),
       ...argProperties(args, tools.get(event.toolName)),
       ...usageDetails(event.toolName, args),

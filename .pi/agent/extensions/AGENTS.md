@@ -25,7 +25,7 @@ Before you change pi-native behavior, read the relevant docs in the installed `@
 
 ### Tools for the model
 
-- **`web-search.ts`** — searches or fetches web targets for external research, scoped by domain or recency, ranked and filtered for relevance, and returns GitHub links as local files or threads, videos as transcripts, and PDFs as text.
+- **`web-search.ts`** — searches or fetches web targets for external research, scoped by domain or recency, ranked and filtered for relevance, and returns GitHub links as local files, threads, or Actions logs, videos as transcripts, PDFs as text, and pages that block bots or need JavaScript as markdown.
 - **`lsp/`** — hover, file outlines, and rename, plus deterministic post-edit diagnostics and fixes. The agent's repair of those diagnostics stays in its context but out of the transcript, so the final answer stays last on screen.
 - **`github-pr.ts`** — fetches a PR's metadata, failing checks, review bodies and threads, or diff, and once the comments are fixed locally, closes the items the agent names plus the outdated threads and settled summaries a review classifier finds, and returns anything new, changed, or still open.
 - **`subagent/`** — delegates external research, read-only repo recon, or parallel review to an isolated agent. It runs in the foreground or background, returns compact structured results, shows each run's live status in pi without Rex status or notifications, and delivers background results as a message.
@@ -55,7 +55,7 @@ Before you change pi-native behavior, read the relevant docs in the installed `@
 ### Outside pi
 
 - **`caffeinate.ts`** — keeps the Mac awake while the agent works, for at most 100 minutes per run.
-- **`posthog.ts`** — sends model, token, cost, and latency metrics, plus which tools were offered and how each call was used, to PostHog when `posthog.json` holds a token. It never sends prompts, outputs, or free-text tool arguments.
+- **`posthog.ts`** — sends model, token, cost, and latency metrics, plus which tools were offered and how each call was used and what it cost, to PostHog when `posthog.json` holds a token. It never sends prompts, outputs, or free-text tool arguments.
 - **`rex-bridge.ts`** — sends Nvim selections or diagnostics from the same Rex session to pi, and tells Nvim which file pi edited last.
 
 ### TUI
