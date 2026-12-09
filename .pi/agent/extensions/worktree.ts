@@ -52,6 +52,7 @@ type WorktreeInfo = {
   ahead: number | null;
   behind: number | null;
   tab: string | null;
+  gone: boolean;
 };
 
 type ToolData = {
@@ -303,9 +304,29 @@ async function clearTabLabel(branch: string): Promise<void> {
     await rex(["window", "rename", "-s", REX_BLOCK, window.window_id, ""]);
 }
 
+async function goneBranches(root: string, signal?: AbortSignal): Promise<Set<string>> {
+  await run("git", ["fetch", "--prune", "--quiet", "origin"], signal, root, 20_000);
+
+  const r = await run(
+    "git",
+    ["for-each-ref", "--format=%(refname:short)%09%(upstream:track)", "refs/heads"],
+    signal,
+    root,
+  );
+
+  return new Set(
+    r.stdout.split("\n").flatMap((line) => {
+      const [branch, track] = line.split("\t");
+
+      return branch && track === "[gone]" ? [branch] : [];
+    }),
+  );
+}
+
 async function describeWorktrees(repo: Repo, signal?: AbortSignal): Promise<WorktreeInfo[]> {
   const session = process.env.REX_BLOCK;
   const windows = session ? await rexWindows(session, signal).catch(() => []) : [];
+  const gone = await goneBranches(repo.root, signal);
 
   return Promise.all(
     repo.worktrees.map(async (w) => {
@@ -333,6 +354,7 @@ async function describeWorktrees(repo: Repo, signal?: AbortSignal): Promise<Work
         ahead: ahead ?? null,
         behind: behind ?? null,
         tab: tab?.window_id ?? null,
+        gone: w.branch !== undefined && gone.has(w.branch),
       };
     }),
   );
@@ -354,6 +376,7 @@ function formatWorktrees(root: string, worktrees: WorktreeInfo[]): string {
         w.changes === null ? "missing" : `${w.changes} changed`,
         w.ahead === null ? undefined : `+${w.ahead} -${w.behind}`,
         w.tab ? "Rex tab open" : undefined,
+        w.gone ? "remote branch deleted" : undefined,
       ]
         .filter(Boolean)
         .join("  "),
@@ -381,11 +404,7 @@ function cloneSession(ctx: ExtensionCommandContext, target: string): string {
 
   if (!existsSync(source) || !leaf) return writeEmptySession(target);
 
-  const clone = SessionManager.open(
-    source,
-    SessionManager.create(target).getSessionDir(),
-    target,
-  ).createBranchedSession(leaf);
+  const clone = SessionManager.open(source, undefined, target).createBranchedSession(leaf);
 
   // pi writes a branched session only when its active path has an assistant message.
   return clone && existsSync(clone) ? clone : writeEmptySession(target);
@@ -440,7 +459,6 @@ async function switchToSession(
 async function finishWorktree(
   ctx: ExtensionCommandContext,
   showRunning: ShowRunning,
-  continuation?: string,
 ): Promise<boolean> {
   await waitForAgent(ctx, showRunning);
   showRunning("checking this worktree");
@@ -453,12 +471,7 @@ async function finishWorktree(
   if (linked.branch) await clearTabLabel(linked.branch).catch(() => {});
   showRunning(`moving the session to ${linked.home}`);
 
-  return switchToSession(
-    ctx,
-    sessionFile,
-    `${removed} Session cloned to ${linked.home}`,
-    continuation,
-  );
+  return switchToSession(ctx, sessionFile, `${removed} Session cloned to ${linked.home}`);
 }
 
 async function pickWorktree(ctx: ExtensionCommandContext): Promise<Worktree | undefined> {
@@ -617,7 +630,7 @@ export default function (pi: ExtensionAPI) {
         const [first, second] = commandArgs.split(/\s+/);
 
         if (first === "done" && !second) {
-          moved = await finishWorktree(ctx, showRunning, continuation);
+          moved = await finishWorktree(ctx, showRunning);
 
           return;
         }
@@ -672,14 +685,14 @@ export default function (pi: ExtensionAPI) {
     executionMode: "sequential",
     annotations: {
       readOnlyHint: false,
-      destructiveHint: true,
+      destructiveHint: false,
       idempotentHint: false,
       openWorldHint: false,
     },
     description:
-      "One folder per branch in this repo. Call `enter` before the first edit when the task belongs to an existing branch, or when the user asks for a new branch. Call `spawn` only when the user asks for a background agent. Use it instead of `git worktree` or switching branches in this folder. `list`: folders and status. `enter`: move this session to the folder of `branch`, created if missing. `spawn`: a new agent works on `task` in that folder, in a background tab. `done`: delete this folder and its local branch. `remove`: delete another branch and its folder. Both discard uncommitted changes and unpushed commits.",
+      "One folder per branch in this repo. Call `enter` before the first edit when the task belongs to an existing branch, or when the user asks for a new branch. Call `spawn` only when the user asks for a background agent. Use it instead of `git worktree` or switching branches in this folder. `list`: folders, their status, and branches whose remote branch is deleted, usually after a merge. `enter`: move this session to the folder of `branch`, created if missing. `spawn`: start an independent agent on `task` in that folder, in a background tab that the user drives. To build on a branch that another agent edits, spawn with `base` set to that branch. Only the user deletes branches and folders, with `/wt done`.",
     parameters: Type.Object({
-      action: Type.Enum(["list", "enter", "spawn", "done", "remove"]),
+      action: Type.Enum(["list", "enter", "spawn"]),
       branch: Type.Optional(Type.String({ description: "e.g. feat/login" })),
       base: Type.Optional(
         Type.String({
@@ -688,7 +701,8 @@ export default function (pi: ExtensionAPI) {
       ),
       task: Type.Optional(
         Type.String({
-          description: "Prompt for the new agent, which has no context",
+          description:
+            "Goal, constraints, and known risks for the new agent. It has no context and finds the files itself.",
         }),
       ),
     }),
@@ -709,6 +723,9 @@ export default function (pi: ExtensionAPI) {
             tab: Type.Union([Type.String(), Type.Null()], {
               description: "Rex window ID of the branch's tab",
             }),
+            gone: Type.Boolean({
+              description: "The remote branch is deleted, usually after its PR merged",
+            }),
           }),
         ),
       ),
@@ -727,29 +744,7 @@ export default function (pi: ExtensionAPI) {
         return reply(formatWorktrees(repo.root, worktrees), { worktrees });
       }
 
-      if (action === "done") {
-        const wt = await finishableWorktree(ctx.cwd, signal);
-        queueMove({
-          commandArgs: "done",
-          continuation: `This session deleted the folder ${wt.path}${wt.branch ? ` and branch \`${wt.branch}\`` : ""}, and moved to the default-branch worktree at \`${wt.home}\`. Continue the task there.`,
-        });
-
-        return reply(
-          `When this turn ends, ${wt.path}${wt.branch ? ` and branch ${wt.branch} are` : " is"} deleted, and the session moves to ${wt.home}.`,
-          { path: wt.home, branch: wt.branch },
-          true,
-        );
-      }
-
       if (!branch) throw new Error(`Pass \`branch\` to ${action}.`);
-
-      if (action === "remove") {
-        const removed = await removeOtherWorktree(ctx.cwd, branch, signal);
-
-        return reply(`${removed}${await closeTab(branch, signal)}`, {
-          branch,
-        });
-      }
 
       if (action === "spawn") {
         if (!session) throw new Error("spawn needs Rex. This pi does not run inside Rex.");

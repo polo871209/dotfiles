@@ -123,6 +123,7 @@ function definitionChars(tool: ToolInfo): number {
   return (
     tool.description.length +
     JSON.stringify(tool.parameters).length +
+    (tool.outputSchema ? JSON.stringify(tool.outputSchema).length : 0) +
     (tool.promptGuidelines?.join("\n").length ?? 0)
   );
 }
