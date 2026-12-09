@@ -15,7 +15,7 @@
   },
   "quietStartup": true,
   "collapseChangelog": true,
-  "lastChangelogVersion": "1.8.0",
+  "lastChangelogVersion": "1.9.1",
   "warnings": {
     "anthropicExtraUsage": false
   },
@@ -37,5 +37,6 @@
   ],
   "skills": [
     "~/dotfiles/.agents/skills"
-  ]
+  ],
+  "radiusIntroShown": true
 }
