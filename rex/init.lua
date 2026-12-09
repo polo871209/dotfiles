@@ -46,10 +46,10 @@ local function shell_block(spec)
     return rex.layout.block { flavor = terminal .. '.shell', label = spec.label, options = { cwd = spec.cwd, command = spec.command } }
 end
 
-local function process(ctx) return must(rex.block.call(terminal, 'process', { block_id = ctx.block_id })) end
+local function process() return must(rex.block.call(terminal, 'process')) end
 
-local function foreground_cwd(ctx)
-    local foreground = process(ctx).foreground
+local function foreground_cwd()
+    local foreground = process().foreground
     return foreground and foreground.cwd
 end
 
@@ -208,7 +208,6 @@ local function hide_other_panels(window_id, shown_block_id)
 end
 
 -- https://www.superlogical.com/rex/docs/customize/resume-rules
-rex.set('resume.trust.pi', { command = { 'pi', '--session', rex.match.uuid } })
 rex.set('resume.trust.lazygit', { command = { 'lazygit' } })
 rex.set('resume.trust.sofka', { command = { 'sofka' } })
 rex.set('resume.trust.nvim', {
@@ -378,8 +377,8 @@ local list_previewable = [[
   xargs -0 ls -t 2>/dev/null
 ]]
 
-local function pick_previewable(ctx)
-    local dir = foreground_cwd(ctx) or error('The focused pane has no working directory', 0)
+local function pick_previewable()
+    local dir = foreground_cwd() or error('The focused pane has no working directory', 0)
     -- ls exits 1 for a tracked file that was deleted, and still lists the rest.
     local listed = must(rex.exec({ '/bin/sh', '-c', list_previewable }, { cwd = dir, timeout = 5 }))
     local items = {}
@@ -423,7 +422,7 @@ rex.action {
     run = function(ctx, args)
         if focused_mdview(ctx) then return must(rex.call('block.close', { session_id = ctx.session_id, block_id = ctx.block_id })) end
         if not must(rex.exec { '/bin/test', '-S', mdview_socket }).ok then error('Rex does not load mdview. Run `just rex`, then reopen Rex.', 0) end
-        local path = args.path or pick_previewable(ctx)
+        local path = args.path or pick_previewable()
         if not path then return end
         local layout = preview_pane(ctx, path)
         if args.float then return must(rex.session.new_layer { bounds = { 0.5, 0.04, 0.48, 0.92 }, layout = layout, focus = true }) end
@@ -473,7 +472,7 @@ action {
             end
         end
         if not lazygit then
-            local cwd = work_folder(foreground_cwd(ctx))
+            local cwd = work_folder(foreground_cwd())
             hide_other_panels(window_id)
             new_panel { window_id = window_id, bounds = bounds, label = label, cwd = cwd, command = { 'lazygit' } }
         elseif lazygit.block_id == ctx.block_id then
@@ -498,7 +497,7 @@ action {
             if not run and entry.block.label == label then run = entry end
         end
         if not run then
-            local cwd = foreground_cwd(ctx)
+            local cwd = foreground_cwd()
             hide_other_panels(here)
             must(rex.session.new_layer {
                 bounds = { 0.05, 0.05, 0.9, 0.9 },
@@ -531,7 +530,7 @@ action {
     name = 'nvim',
     title = 'Toggle Neovim',
     run = function(ctx)
-        local cwd = foreground_cwd(ctx)
+        local cwd = foreground_cwd()
         local label = 'Neovim ' .. tilde_path(cwd)
         local open_last_edit = ('lua require("pi").open_last_edit(%q)'):format(ctx.block_id)
         local shown = toggle_detached_panel(ctx, {
@@ -564,8 +563,8 @@ action {
 action {
     name = 'browse_repo',
     title = 'Open Git Remote in Browser',
-    run = function(ctx)
-        local remote = exec_stdout({ 'git', 'ls-remote', '--get-url' }, { cwd = foreground_cwd(ctx) })
+    run = function()
+        local remote = exec_stdout({ 'git', 'ls-remote', '--get-url' }, { cwd = foreground_cwd() })
         rex.exec { 'open', remote_web_url(remote) }
     end,
 }
@@ -586,8 +585,8 @@ action {
     name = 'browse_pr',
     title = 'Open PR',
     keywords = 'pull request github browser branch',
-    run = function(ctx)
-        local result = must(rex.exec({ shims .. 'gh', 'pr', 'view', '--web' }, { cwd = foreground_cwd(ctx) }))
+    run = function()
+        local result = must(rex.exec({ shims .. 'gh', 'pr', 'view', '--web' }, { cwd = foreground_cwd() }))
         if result.ok then return end
         local branch = result.stderr:match 'no pull requests found for branch "(.-)"'
         if branch then error('No PR for ' .. branch, 0) end
@@ -599,8 +598,8 @@ action {
 action {
     name = 'copy_path',
     title = 'Copy Pane Directory',
-    run = function(ctx)
-        local pane = process(ctx)
+    run = function()
+        local pane = process()
         local launcher = pane.ancestors[1]
         local dir = launcher and launcher.cwd or pane.foreground.cwd
         must(rex.exec({ 'pbcopy' }, { stdin = dir }))
@@ -613,16 +612,10 @@ action {
 action {
     name = 'open_url',
     title = 'Open URL from Pane',
-    run = function(ctx)
-        local size = must(rex.block.call(terminal, 'size', { block_id = ctx.block_id }))
-        local screen = must(rex.block.call(terminal, 'format', { block_id = ctx.block_id, unwrap = true, trim = true }))
-        local lines = {}
-        for line in (screen.content .. '\n'):gmatch '(.-)\n' do
-            lines[#lines + 1] = line
-        end
-        local visible = table.concat(lines, '\n', math.max(1, #lines - size.rows + 1))
+    run = function()
+        local screen = must(rex.block.call(terminal, 'format', { area = { from = { tag = 'active', x = 0, y = 0 } }, unwrap = true, trim = true }))
         local urls = {}
-        for url in exec_stdout({ config_dir .. '/url-picker', '--extract' }, { stdin = visible }):gmatch '[^\n]+' do
+        for url in exec_stdout({ config_dir .. '/url-picker', '--extract' }, { stdin = screen.content }):gmatch '[^\n]+' do
             urls[#urls + 1] = url
         end
         if #urls == 1 then
@@ -633,8 +626,8 @@ action {
     end,
 }
 
-local function agent_working(block_id)
-    local status = rex.block.call(terminal, 'program_status', { block_id = block_id })
+local function agent_working()
+    local status = rex.block.call(terminal, 'program_status')
     for _, record in ipairs(status and status.records or {}) do
         if record.state == 'working' then return true end
     end
@@ -645,7 +638,7 @@ action {
     name = 'close_pane',
     title = 'Close Pane, Confirm Only While an Agent Works',
     run = function(ctx)
-        if not ctx.block_id or agent_working(ctx.block_id) then
+        if not ctx.block_id or agent_working() then
             rex.client.queue 'client.close'
         else
             must(rex.call('block.close', { session_id = ctx.session_id, block_id = ctx.block_id }))
@@ -666,7 +659,7 @@ action {
         for i, window in ipairs(windows) do
             if window.window_id == here then next_window = windows[i + 1] end
         end
-        local created = must(rex.session.new_window { focus = false, layout = shell_block { cwd = foreground_cwd(ctx) } })
+        local created = must(rex.session.new_window { focus = false, layout = shell_block { cwd = foreground_cwd() } })
         if next_window then must(rex.session.move_window { window_id = created.window_id, before_window_id = next_window.window_id }) end
         -- The app ignores a queued session.select for a window it has not received yet, so select from a separate rex process.
         rex.exec.start(

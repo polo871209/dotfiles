@@ -14,7 +14,7 @@
 
 Rex has no extension API, so a Rex update can break an extension without warning:
 
-- A Rex update removes the patch. The launch agent `local.rex-extensions` runs `patch-rex` again and logs to `~/Library/Logs/rex-extensions.log`.
+- A Rex update removes the patch. Run `just rex` after each Rex update.
 - `patch-rex` re-signs Sparkle's `Autoupdate` ad hoc so that updates work. If an update fails, run `just rex unpatch`, update, then run `just rex`.
 - `ClaudeUsage` finds `SidebarFooterView` and its `NSScrollView` by class name and reads their private properties by reflection. If the panel disappears, get the current names with `strings -a "/Applications/Rex.app/Contents/MacOS/Rex" | grep Sidebar`.
 - `ClaudeLogin.swift` copies pi's OAuth refresh protocol, because a refresh rotates the token for both. After a pi update, compare it with `pi-ai/dist/auth/oauth/anthropic.js` and `pi-ai/dist/auth/resolve.js`.

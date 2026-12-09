@@ -12,7 +12,7 @@ local function add_agents(session)
         for _, layer in ipairs(window.layers) do
             for _, block in ipairs(layer.blocks) do
                 if block.creator_name == terminal then
-                    local records = assert(rex.call(terminal .. '.program_status', { session_id = session.session_id, block_id = block.block_id, args = {} })).records
+                    local records = assert(rex.block.call(terminal, 'program_status', { session_id = session.session_id, block_id = block.block_id })).records
                         or {}
                     local root = records[1]
                     for _, record in ipairs(records) do

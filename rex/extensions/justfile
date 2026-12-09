@@ -1,7 +1,5 @@
 app := "/Applications/Rex.app"
 support := env("HOME") / "Library/Application Support/rex-extensions"
-label := "local.rex-extensions"
-agent := env("HOME") / "Library/LaunchAgents" / label + ".plist"
 
 shiki := "4.5.0"
 esbuild := "0.28.2"
@@ -11,7 +9,7 @@ slugger := "2.0.0"
 vendor := "Sources/Mdview/Resources/vendor"
 cdn := "https://cdn.jsdelivr.net/npm"
 
-# Build and install the extensions, patch Rex, start a launch agent that patches Rex again after each Rex update, reload init.lua, and reopen Rex
+# Build and install the extensions, patch Rex, reload init.lua, and reopen Rex. Run it again after each Rex update, which removes the patch
 patch: vendor
     #!/bin/sh
     set -eu
@@ -22,25 +20,7 @@ patch: vendor
     mv -f "{{ support }}/RexExtensions.dylib.new" "{{ support }}/RexExtensions.dylib"
     rm -rf "{{ support }}/mdview"
     ditto Sources/Mdview/Resources "{{ support }}/mdview"
-    install -m 755 .build/release/insert-dylib patch-rex "{{ support }}/"
-    "{{ support }}/patch-rex"
-    launchctl bootout "gui/$(id -u)/{{ label }}" 2>/dev/null || true
-    cat > "{{ agent }}" <<EOF
-    <?xml version="1.0" encoding="UTF-8"?>
-    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-    <plist version="1.0">
-    <dict>
-        <key>Label</key><string>{{ label }}</string>
-        <key>ProgramArguments</key><array><string>{{ support }}/patch-rex</string></array>
-        <key>WatchPaths</key><array><string>/Applications</string></array>
-        <key>StartInterval</key><integer>600</integer>
-        <key>StandardOutPath</key><string>{{ env("HOME") }}/Library/Logs/rex-extensions.log</string>
-        <key>StandardErrorPath</key><string>{{ env("HOME") }}/Library/Logs/rex-extensions.log</string>
-    </dict>
-    </plist>
-    EOF
-    plutil -lint -s "{{ agent }}"
-    launchctl bootstrap "gui/$(id -u)" "{{ agent }}"
+    ./patch-rex
     "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" config reload
     # Panes belong to the Rex server, so quitting the app keeps them and this shell.
     pgrep -xq Rex || exit 0
@@ -50,12 +30,10 @@ patch: vendor
     # open passes this shell's environment to the app, so Rex would keep this pane's REX_BLOCK after the pane closes.
     env -i /usr/bin/open "{{ app }}"
 
-# Stop the launch agent and put the official Rex back
+# Put the official Rex back
 unpatch:
     #!/bin/sh
     set -eu
-    launchctl bootout "gui/$(id -u)/{{ label }}" 2>/dev/null || true
-    rm -f "{{ agent }}"
     test -d "{{ support }}/official/Rex.app" || { echo "no official backup in {{ support }}/official" >&2; exit 1; }
     rm -rf "{{ support }}/replaced"
     mkdir -p "{{ support }}/replaced"
