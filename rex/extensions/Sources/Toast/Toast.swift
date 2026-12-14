@@ -25,7 +25,7 @@ public final class ToastHost {
         }
     }
 
-    private func show(_ text: String) {
+    public func show(_ text: String) {
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
             let host = window.contentView?.superview ?? window.contentView
         else { return }

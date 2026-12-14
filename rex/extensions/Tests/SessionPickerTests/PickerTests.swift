@@ -3,15 +3,12 @@ import Testing
 
 @testable import SessionPicker
 
-@Test func rowsKeepTheirRexIDs() throws {
-    let json =
-        #"{"rows":[{"kind":"agent","label":"pi","session_id":"session:1","block_id":"block:2"}]}"#
-    let row = try #require(try JSONDecoder().decode(RowList.self, from: Data(json.utf8)).rows.first)
-    #expect(row.sessionID == "session:1")
-    #expect(row.blockID == "block:2")
-}
-
-@Test func emptyRowsObjectDecodesAsNoRows() throws {
-    let decoded = try JSONDecoder().decode(RowList.self, from: Data(#"{"rows":{}}"#.utf8))
-    #expect(decoded.rows.isEmpty)
+@Test func requestDecodesSessionAndDirRows() throws {
+    let json = #"""
+        {"client":"client:1","session":"session:1","path":"/bin","rows":[
+          {"kind":"session","session_id":"session:2","label":"~/api"},
+          {"kind":"dir","dir":"/Users/me/web","label":"~/web"}]}
+        """#
+    let request = try JSONDecoder().decode(PickerRequest.self, from: Data(json.utf8))
+    #expect(request.rows.map(\.target) == [.session("session:2"), .dir("/Users/me/web")])
 }

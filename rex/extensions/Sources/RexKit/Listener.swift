@@ -23,7 +23,7 @@ public final class Listener: Sendable {
     private static func readLine(_ connection: Int32) -> Data {
         var line = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
-        while line.count < 65536 {
+        while line.count < 1 << 20 {
             let count = read(connection, &buffer, buffer.count)
             guard count > 0 else { break }
             line.append(contentsOf: buffer[..<count])

@@ -12,6 +12,7 @@ import {
   type ExtensionAPI,
   type SessionEntry,
   type Theme,
+  type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type, type Static, type TSchema } from "typebox";
@@ -84,6 +85,7 @@ interface RunRecord {
   delivered?: boolean;
   stopped?: boolean;
   stallReportedFor?: string;
+  usage?: ModelUsage[];
   detach?: () => void;
   redrawRow?: () => void;
 }
@@ -156,6 +158,7 @@ type PersistedEntry = ResultEntry | RunEntry;
 interface Sink {
   sessionId?: string;
   append?: (type: string, data: PersistedEntry) => void;
+  appendUsage?: (record: UsageRecord) => void;
   notify?: (content: string, notices: Notice[], triggerTurn: boolean) => void;
   userAborted?: boolean;
 }
@@ -227,6 +230,15 @@ function persist(sessionId: string, type: string, data: PersistedEntry): void {
 
   try {
     sink.append?.(type, data);
+  } catch {}
+}
+
+function persistUsage(record: RunRecord): void {
+  if (sink.sessionId !== record.sessionId) return;
+
+  try {
+    for (const spent of record.usage?.splice(0) ?? [])
+      sink.appendUsage?.({ kind: "subagent", note: record.progress.agent, ...spent });
   } catch {}
 }
 
@@ -671,6 +683,70 @@ const runPayload = (id: string, transcript: string, fieldPath?: string): string 
 
 const transcriptOf = (r: RunRecord): string => r.progress.output || r.progress.error || "";
 
+const SpentUsage = Type.Object({
+  input: Type.Number(),
+  output: Type.Number(),
+  cacheRead: Type.Number(),
+  cacheWrite: Type.Number(),
+  totalTokens: Type.Number(),
+  cost: Type.Object({
+    input: Type.Number(),
+    output: Type.Number(),
+    cacheRead: Type.Number(),
+    cacheWrite: Type.Number(),
+    total: Type.Number(),
+  }),
+});
+
+type SpentUsage = Static<typeof SpentUsage>;
+
+const ModelUsage = Type.Object({
+  provider: Type.String(),
+  model: Type.String(),
+  usage: SpentUsage,
+});
+
+type ModelUsage = Static<typeof ModelUsage>;
+
+const addUsage = (a: SpentUsage, b: SpentUsage): SpentUsage => ({
+  input: a.input + b.input,
+  output: a.output + b.output,
+  cacheRead: a.cacheRead + b.cacheRead,
+  cacheWrite: a.cacheWrite + b.cacheWrite,
+  totalTokens: a.totalTokens + b.totalTokens,
+  cost: {
+    input: a.cost.input + b.cost.input,
+    output: a.cost.output + b.cost.output,
+    cacheRead: a.cost.cacheRead + b.cost.cacheRead,
+    cacheWrite: a.cost.cacheWrite + b.cost.cacheWrite,
+    total: a.cost.total + b.cost.total,
+  },
+});
+
+function usageByModel(entries: readonly SessionEntry[]): ModelUsage[] {
+  const byModel = new Map<string, ModelUsage>();
+
+  for (const entry of entries) {
+    const spent =
+      entry.type === "usage"
+        ? entry
+        : entry.type === "message" && entry.message.role === "assistant"
+          ? entry.message
+          : undefined;
+
+    if (!spent) continue;
+    const key = `${spent.provider}/${spent.model}`;
+    const prior = byModel.get(key)?.usage;
+    byModel.set(key, {
+      provider: spent.provider,
+      model: spent.model,
+      usage: prior ? addUsage(prior, spent.usage) : spent.usage,
+    });
+  }
+
+  return [...byModel.values()];
+}
+
 const WatchOutcome = Type.Object({
   state: Type.Union([
     Type.Literal("done"),
@@ -681,6 +757,7 @@ const WatchOutcome = Type.Object({
   ]),
   msg: Type.Optional(Type.String()),
   output: Type.Optional(Type.String()),
+  usage: Type.Optional(Type.Array(ModelUsage)),
 });
 
 type WatchOutcome = Static<typeof WatchOutcome>;
@@ -822,6 +899,7 @@ async function runInRex(
   }
 
   progress.durationMs = Date.now() - progress.startedAt;
+  record.usage = outcome.usage;
 
   if (outcome.state === "timeout") {
     await closePanes([blockId], [resultFile, ...childFiles]);
@@ -930,17 +1008,20 @@ function registerChildReporter(pi: ExtensionAPI): void {
         .at(-1);
 
       const output = (lastReply && contentText(lastReply.content).trim()) || undefined;
+      const spent = usageByModel(ctx.sessionManager.getEntries());
+      const usage = spent.length > 0 ? spent : undefined;
 
       const result: Omit<WatchOutcome, "state"> & { state: "done" | "error" } =
         event.aborted || lastReply?.stopReason === "aborted"
-          ? { state: "error", msg: "aborted in the pane", output }
+          ? { state: "error", msg: "aborted in the pane", output, usage }
           : lastReply?.stopReason === "error"
             ? {
                 state: "error",
                 msg: lastReply.errorMessage?.split("\n", 1)[0],
                 output,
+                usage,
               }
-            : { state: "done", output };
+            : { state: "done", output, usage };
 
       fs.writeFileSync(`${file}.tmp`, JSON.stringify(result), { mode: 0o600 });
       fs.renameSync(`${file}.tmp`, file);
@@ -972,6 +1053,7 @@ export default function (pi: ExtensionAPI) {
   if (!process.env.REX_BLOCK) return;
 
   sink.append = (type, data) => pi.appendEntry(type, data);
+  sink.appendUsage = (record) => pi.appendUsage(record);
   sink.notify = (content, notices, triggerTurn) =>
     pi.sendMessage<Notice[]>(
       { customType: NOTICE_TYPE, content, display: true, details: notices },
@@ -1062,6 +1144,7 @@ export default function (pi: ExtensionAPI) {
         status: record.progress.status,
         error: record.progress.error,
       });
+      persistUsage(record);
       queueNotice("done", record);
     }
 
@@ -1083,7 +1166,10 @@ export default function (pi: ExtensionAPI) {
         },
         { deliverAs: "nextTurn" },
       );
-      ctx.ui.notify(`pi stopped during subagent runs ${names}. Their work may be partial.`, "warning");
+      ctx.ui.notify(
+        `pi stopped during subagent runs ${names}. Their work may be partial.`,
+        "warning",
+      );
     }
 
     if (branch.some((e) => isCustom(e, RUN_ENTRY_TYPE) || isCustom(e, RESULT_ENTRY_TYPE)))
@@ -1269,6 +1355,7 @@ export default function (pi: ExtensionAPI) {
           } satisfies RunEntry),
         )
         .then(() => {
+          persistUsage(record);
           record.redrawRow?.();
           queueNotice("done", record);
         });

@@ -18,7 +18,7 @@ let package = Package(
             name: "RexExtensions",
             dependencies: ["SessionPicker", "ClaudeUsage", "PendingPRs", "Toast", "Mdview"]),
         .target(name: "RexKit"),
-        .target(name: "SessionPicker", dependencies: ["RexKit"]),
+        .target(name: "SessionPicker", dependencies: ["RexKit", "Toast"]),
         .target(name: "ClaudeUsage", dependencies: ["RexKit"]),
         .target(name: "PendingPRs", dependencies: ["RexKit"]),
         .target(name: "Toast", dependencies: ["RexKit"]),

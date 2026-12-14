@@ -1,39 +1,28 @@
 struct Row: Decodable, Identifiable, Sendable {
-    enum Kind: String, Decodable, Sendable {
-        case session, agent, dir
+    enum Target: Hashable, Sendable {
+        case session(String)
+        case dir(String)
     }
 
-    let kind: Kind
     let label: String
-    var sessionID: String?
-    var blockID: String?
-    var dir: String?
-    var detail: String?
-    var state: String?
-    var context: String?
+    let target: Target
+
+    var id: Target { target }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, label, dir, detail, state, context
+        case kind, label, dir
         case sessionID = "session_id"
-        case blockID = "block_id"
     }
 
-    var id: String {
-        [kind.rawValue, sessionID ?? "", blockID ?? "", dir ?? ""].joined(separator: "|")
-    }
-    var searchText: String { [label, detail, context].compactMap(\.self).joined(separator: " ") }
-}
-
-struct RowList: Decodable {
-    let rows: [Row]
-
-    // rex.json encodes an empty Lua table as an object, so `{"rows":{}}` means no rows.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        rows = (try? container.decode([Row].self, forKey: .rows)) ?? []
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case rows
+        label = try container.decode(String.self, forKey: .label)
+        switch try container.decode(String.self, forKey: .kind) {
+        case "session": target = .session(try container.decode(String.self, forKey: .sessionID))
+        case "dir": target = .dir(try container.decode(String.self, forKey: .dir))
+        case let kind:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: container, debugDescription: "unknown row kind \(kind)")
+        }
     }
 }

@@ -59,51 +59,66 @@ local function session_with_label(label)
     end
 end
 
-local history_file = (os.getenv 'XDG_STATE_HOME' or home .. '/.local/state') .. '/rex/session-history'
-
-local function session_history()
-    local ids = {}
-    local file = io.open(history_file)
-    if not file then return ids end
-    for id in file:lines() do
-        ids[#ids + 1] = id
-    end
-    file:close()
-    return ids
-end
-
-local function live_sessions()
-    local live = {}
-    for _, session in ipairs(must(rex.call 'session.list').sessions) do
-        live[session.session_id] = true
-    end
-    return live
-end
-
-local function select_session(session_id, from, window_id)
-    local live = live_sessions()
-    local visits = { session_id }
-    if from ~= session_id and live[from] then visits[2] = from end
-    for _, id in ipairs(session_history()) do
-        if #visits == 50 then break end
-        if id ~= session_id and id ~= from and live[id] then visits[#visits + 1] = id end
-    end
-    exec_stdout { 'mkdir', '-p', history_file:match '(.*)/' }
-    local file = must(io.open(history_file, 'w'))
-    file:write(table.concat(visits, '\n'), '\n')
-    file:close()
-    rex.client.queue('session.select', { session_id = session_id, window_id = window_id })
+local function select_session(session_id)
+    rex.client.queue('session.select', { session_id = session_id })
     return { session_id = session_id }
 end
 
-local function window_of(session_id, block_id)
-    for _, window in ipairs(must(rex.call('session.view', { session_id = session_id })).windows or {}) do
-        for _, layer in ipairs(window.layers) do
+local function focused_tiled_block(window)
+    local first
+    for _, layer in ipairs(window.layers) do
+        if layer.kind == 'tiled' then
             for _, block in ipairs(layer.blocks) do
-                if block.block_id == block_id then return window.window_id end
+                if block.block_id == window.focused_block_id then return block.block_id end
+                first = first or block.block_id
             end
         end
     end
+    return first or window.focused_block_id
+end
+
+-- Adapted from https://github.com/joshmedeski/sesh/blob/main/rex/snapshot.lua: an app updates a block's desired size when it shows the block.
+local function sessions_by_recency()
+    local sessions = {}
+    for _, session in ipairs(must(rex.call('session.attach_all', { event_scope = 'session' })).sessions) do
+        local entry = { session_id = session.session_id, label = session.label, shown_at = '' }
+        local view = must(rex.call('session.view', { session_id = session.session_id }))
+        for _, window in ipairs(view.windows or {}) do
+            if window.window_id == view.active_window_id then
+                local call = { session_id = session.session_id, block_id = focused_tiled_block(window), method = 'size', args = {} }
+                local size = rex.call('block.method', call)
+                for _, desired in ipairs(size and size.desired or {}) do
+                    if desired.updated_at > entry.shown_at then entry.shown_at = desired.updated_at end
+                end
+                call.method = 'process'
+                local block_process = rex.call('block.method', call)
+                entry.cwd = block_process and block_process.foreground and block_process.foreground.cwd
+            end
+        end
+        sessions[#sessions + 1] = entry
+    end
+    table.sort(sessions, function(a, b) return a.shown_at > b.shown_at end)
+    return sessions
+end
+
+local function picker_rows(current)
+    local rows, current_row, open = {}, nil, {}
+    for _, session in ipairs(sessions_by_recency()) do
+        open[session.label] = true
+        if session.cwd then open[tilde_path(session.cwd)] = true end
+        local row = { kind = 'session', session_id = session.session_id, label = session.label }
+        if session.session_id == current then
+            current_row = row
+        else
+            rows[#rows + 1] = row
+        end
+    end
+    rows[#rows + 1] = current_row
+    for dir in exec_stdout({ zoxide, 'query', '--list' }):gmatch '[^\n]+' do
+        local label = tilde_path(dir)
+        if not open[label] then rows[#rows + 1] = { kind = 'dir', dir = dir, label = label } end
+    end
+    return rows
 end
 
 local function exists(path)
@@ -129,8 +144,8 @@ local function work_folder(dir)
     return dir
 end
 
-local function open_session(dir, from)
-    rex.exec { zoxide, 'add', dir }
+local function open_session(dir)
+    rex.exec.start({ zoxide, 'add', dir }, { detach = true })
     local label = tilde_path(dir)
     local session_id = session_with_label(label)
     if not session_id then
@@ -140,7 +155,7 @@ local function open_session(dir, from)
         })).session_id
         must(rex.call('session.attach', { session_id = session_id }))
     end
-    return select_session(session_id, from)
+    return select_session(session_id)
 end
 
 local function ssh_hostname(alias)
@@ -311,28 +326,16 @@ end
 action {
     name = 'session_open',
     title = 'Open Directory as Session',
-    args = { dir = 'string', from = 'string?' },
-    run = function(ctx, args) return open_session(args.dir, args.from or ctx.session_id) end,
-}
-
-action {
-    name = 'session_switch',
-    title = 'Switch Session',
-    args = { session_id = 'string', block_id = 'string?', from = 'string?' },
-    run = function(ctx, args)
-        if not args.block_id then return select_session(args.session_id, args.from or ctx.session_id) end
-        must(rex.call('session.focus_block', { session_id = args.session_id, block_id = args.block_id }))
-        return select_session(args.session_id, args.from or ctx.session_id, window_of(args.session_id, args.block_id))
-    end,
+    args = { dir = 'string' },
+    run = function(_, args) return open_session(args.dir) end,
 }
 
 action {
     name = 'session_last',
     title = 'Switch to Previous Session',
     run = function(ctx)
-        local live = live_sessions()
-        for _, id in ipairs(session_history()) do
-            if id ~= ctx.session_id and live[id] then return select_session(id, ctx.session_id) end
+        for _, session in ipairs(sessions_by_recency()) do
+            if session.session_id ~= ctx.session_id then return select_session(session.session_id) end
         end
     end,
 }
@@ -359,9 +362,8 @@ action {
         local request = rex.json.encode {
             client = ctx.client_id,
             session = ctx.session_id,
-            rows_script = config_dir .. '/session-rows.lua',
-            -- Rex starts from launchd with a bare PATH, so give the picker one that finds rex and zoxide.
-            path = rex_bin_dir .. ':' .. zoxide_dir .. ':' .. shims .. ':/usr/bin:/bin',
+            rows = picker_rows(ctx.session_id),
+            path = rex_bin_dir,
         }
         local sent = must(rex.exec({ 'nc', '-U', home .. '/Library/Caches/rex-session-picker.sock' }, { stdin = request .. '\n', timeout = 2 }))
         if not sent.ok then error('Rex does not load the session picker. Run `just rex`, then reopen Rex.', 0) end
@@ -443,7 +445,7 @@ if listed and listed.ok then
             title = tilde_path(dir),
             category = 'Directories',
             keywords = dir,
-            run = function(ctx) return open_session(dir, ctx.session_id) end,
+            run = function() return open_session(dir) end,
         }
     end
 end
