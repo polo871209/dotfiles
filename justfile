@@ -84,7 +84,7 @@ rex-settings-load:
     subprocess.run(["defaults", "import", "{{ rex_domain }}", "-"], input=plistlib.dumps(prefs), check=True)
     # open passes this shell's environment to the app, so Rex would keep this pane's REX_BLOCK after the pane closes.
     if was_running:
-        subprocess.run(["/usr/bin/open", "/Applications/Rex.app"], env={}, check=True)
+        subprocess.run(["/usr/bin/open", "-b", "{{ rex_domain }}"], env={}, check=True)
 
 # Rex app extensions, such as the ⌘K session picker and the ⌃M markdown viewer: `just rex` patches Rex, `just rex unpatch`
 mod rex "rex/extensions"

@@ -34,6 +34,7 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
    ```bash
    exec zsh -l
    just zprompt
+   npm ci --prefix .pi/agent/npm
    uv tool install git+https://github.com/browser-use/jev-ultrafast.git
    touch ~/.hushlogin
    ./zen-browser/install.sh
