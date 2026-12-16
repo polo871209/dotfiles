@@ -48,10 +48,19 @@ end
 
 local function process() return must(rex.block.call(terminal, 'process')) end
 
-local function foreground_cwd()
-    local foreground = process().foreground
-    return foreground and foreground.cwd
+-- Rex reports no cwd for a process that another user owns, such as login, su, or sudo.
+local function first_cwd(processes)
+    for _, candidate in ipairs(processes) do
+        if candidate.cwd then return candidate.cwd end
+    end
 end
+
+local function foreground_cwd(pane)
+    pane = pane or process()
+    return pane.foreground and pane.foreground.cwd or first_cwd(pane.ancestors or {})
+end
+
+local function require_cwd() return foreground_cwd() or error('The focused pane has no working directory', 0) end
 
 local function session_with_label(label)
     for _, session in ipairs(must(rex.call 'session.list').sessions) do
@@ -92,7 +101,7 @@ local function sessions_by_recency()
                 end
                 call.method = 'process'
                 local block_process = rex.call('block.method', call)
-                entry.cwd = block_process and block_process.foreground and block_process.foreground.cwd
+                entry.cwd = block_process and foreground_cwd(block_process)
             end
         end
         sessions[#sessions + 1] = entry
@@ -380,7 +389,7 @@ local list_previewable = [[
 ]]
 
 local function pick_previewable()
-    local dir = foreground_cwd() or error('The focused pane has no working directory', 0)
+    local dir = require_cwd()
     -- ls exits 1 for a tracked file that was deleted, and still lists the rest.
     local listed = must(rex.exec({ '/bin/sh', '-c', list_previewable }, { cwd = dir, timeout = 5 }))
     local items = {}
@@ -474,7 +483,7 @@ action {
             end
         end
         if not lazygit then
-            local cwd = work_folder(foreground_cwd())
+            local cwd = work_folder(require_cwd())
             hide_other_panels(window_id)
             new_panel { window_id = window_id, bounds = bounds, label = label, cwd = cwd, command = { 'lazygit' } }
         elseif lazygit.block_id == ctx.block_id then
@@ -532,7 +541,7 @@ action {
     name = 'nvim',
     title = 'Toggle Neovim',
     run = function(ctx)
-        local cwd = foreground_cwd()
+        local cwd = require_cwd()
         local label = 'Neovim ' .. tilde_path(cwd)
         local open_last_edit = ('lua require("pi").open_last_edit(%q)'):format(ctx.block_id)
         local shown = toggle_detached_panel(ctx, {
@@ -566,7 +575,7 @@ action {
     name = 'browse_repo',
     title = 'Open Git Remote in Browser',
     run = function()
-        local remote = exec_stdout({ 'git', 'ls-remote', '--get-url' }, { cwd = foreground_cwd() })
+        local remote = exec_stdout({ 'git', 'ls-remote', '--get-url' }, { cwd = require_cwd() })
         rex.exec { 'open', remote_web_url(remote) }
     end,
 }
@@ -588,7 +597,7 @@ action {
     title = 'Open PR',
     keywords = 'pull request github browser branch',
     run = function()
-        local result = must(rex.exec({ shims .. 'gh', 'pr', 'view', '--web' }, { cwd = foreground_cwd() }))
+        local result = must(rex.exec({ shims .. 'gh', 'pr', 'view', '--web' }, { cwd = require_cwd() }))
         if result.ok then return end
         local branch = result.stderr:match 'no pull requests found for branch "(.-)"'
         if branch then error('No PR for ' .. branch, 0) end
@@ -602,8 +611,7 @@ action {
     title = 'Copy Pane Directory',
     run = function()
         local pane = process()
-        local launcher = pane.ancestors[1]
-        local dir = launcher and launcher.cwd or pane.foreground.cwd
+        local dir = first_cwd(pane.ancestors or {}) or pane.foreground and pane.foreground.cwd or error('The focused pane has no working directory', 0)
         must(rex.exec({ 'pbcopy' }, { stdin = dir }))
         local request = rex.json.encode { text = 'Copied ' .. tilde_path(dir) }
         local sent = must(rex.exec({ 'nc', '-U', home .. '/Library/Caches/rex-toast.sock' }, { stdin = request .. '\n', timeout = 2 }))
