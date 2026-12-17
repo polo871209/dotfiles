@@ -88,6 +88,12 @@ else
     echo -e "${YELLOW}⚠ user.js not found in dotfiles${NC}"
 fi
 
+# Zen's content sandbox cannot read a userContent.css symlink that points outside the profile, so copy it.
+mkdir -p "$FULL_PROFILE_PATH/chrome"
+rm -f "$FULL_PROFILE_PATH/chrome/userContent.css"
+cp "$DOTFILES_ZEN_DIR/chrome/userContent.css" "$FULL_PROFILE_PATH/chrome/userContent.css"
+echo -e "${GREEN}✓ Copied: userContent.css${NC}"
+
 # Zen saves customKeys.json through a temp file and a rename, which replaces a symlink, so copy it.
 cp "$DOTFILES_ZEN_DIR/customKeys.json" "$FULL_PROFILE_PATH/customKeys.json"
 echo -e "${GREEN}✓ Copied: customKeys.json${NC}"

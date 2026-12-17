@@ -1,0 +1,31 @@
+/* Adapted from https://www.g-aesthetics.com/blog/remove-google-sidebar */
+@-moz-document url-prefix("https://www.google.com/") {
+  [data-lhsr] {
+    display: none !important;
+  }
+  [jsname="lz2xLb"] {
+    display: none !important;
+  }
+  [data-lhsb] {
+    display: none !important;
+  }
+  [data-xid="m3fCN"] {
+    display: none !important;
+  }
+  body > div > div > div:has(.aim-lhs-panel-container, [data-lhsb]):not(:has(form)) {
+    display: none !important;
+  }
+
+  .plsC5e[jsname="dtlGSb"] {
+    margin-inline-start: 0 !important;
+    padding-inline-start: 0 !important;
+  }
+  #gsr.K9MSg {
+    margin-inline-start: 0 !important;
+    padding-inline-start: 0 !important;
+  }
+  body > div:has(.aim-lhs-panel-container, [data-lhsb]) {
+    margin-inline-start: 0 !important;
+    padding-inline-start: 0 !important;
+  }
+}
