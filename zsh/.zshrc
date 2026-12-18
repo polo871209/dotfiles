@@ -231,6 +231,18 @@ if [[ $TERM_PROGRAM == rex ]]; then
   else
     rex --timeout 1s do session_default dir="$PWD" >/dev/null 2>&1 &!
   fi
+  # A server restart resumes a panel's program as a job of a new shell, so the panel shows a prompt after the program quits unless the shell exits.
+  # Rex's resume job keeps the resumed command in rex_argv while it runs the preexec hooks.
+  _rex_mark_resumed() {
+    add-zsh-hook -d preexec _rex_mark_resumed
+    (( ${#rex_argv} )) && add-zsh-hook precmd _rex_close_resumed_panel
+  }
+  _rex_close_resumed_panel() {
+    add-zsh-hook -d precmd _rex_close_resumed_panel
+    [[ $(rex --timeout 1s block inspect "$REX_BLOCK" --json | jq -r .block.label) == (Lazygit|Neovim|Sofka)* ]] && exit
+  }
+  autoload -Uz add-zsh-hook
+  add-zsh-hook preexec _rex_mark_resumed
 fi
 
 _eval_cache zoxide init zsh
