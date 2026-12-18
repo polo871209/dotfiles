@@ -5,6 +5,20 @@ rex_settings := dotfiles / "rex/settings.json"
 default:
     @just --list
 
+# Install and link everything that needs no input. Safe to run again.
+setup:
+    cp dot_zshenv ~/.zshenv
+    brew bundle install
+    {{ just_executable() }} link
+    mise install
+    mise x -- {{ just_executable() }} zprompt
+    mise x -- npm ci --prefix .pi/agent/npm
+    mise x -- uv tool install git+https://github.com/browser-use/jev-ultrafast.git
+    touch ~/.hushlogin
+    echo "$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1" > "$TMPDIR/pi-caffeinate"
+    sudo visudo -cf "$TMPDIR/pi-caffeinate"
+    sudo install -m 440 -o root -g wheel "$TMPDIR/pi-caffeinate" /etc/sudoers.d/pi-caffeinate
+
 # Stow, link global skills, and link Hex settings.json
 link:
     #!/usr/bin/env bash

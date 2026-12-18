@@ -17,30 +17,20 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
 
 ## Set up a new Mac
 
-1. Install the tools and link the configuration:
+1. Install and link everything that needs no input. `just setup` asks once for your password, for the rule that lets pi keep the Mac awake with the lid closed. You can run it again at any time.
 
    ```bash
    git clone https://github.com/polo871209/dotfiles.git ~/dotfiles && cd ~/dotfiles
-   cat dot_zshenv >| ~/.zshenv
    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
    eval "$(/opt/homebrew/bin/brew shellenv)"
-   brew bundle install
-   mise x just@latest -- just link
-   mise install
-   ```
-
-2. Start a login shell, then build the prompt and finish the installs:
-
-   ```bash
+   brew install mise
+   mise x just@latest -- just setup
    exec zsh -l
-   just zprompt
-   npm ci --prefix .pi/agent/npm
-   uv tool install git+https://github.com/browser-use/jev-ultrafast.git
-   touch ~/.hushlogin
-   ./zen-browser/install.sh
    ```
 
-3. Open Hex and finish its onboarding. Then run `just link` again to link the Hex settings.
+2. Open Hex and finish its onboarding. Then run `just link` again to link the Hex settings.
+
+3. Open Zen once, so that it creates its profile. Then run `./zen-browser/install.sh`.
 
 4. Set up Atuin:
 
@@ -57,21 +47,16 @@ My macOS setup. The [Brewfile](Brewfile) and the [mise configuration](mise/confi
 
    `just rex-settings-load` restarts Rex with the settings in [rex/settings.json](rex/settings.json), such as the font, theme, and compact layout. After you change a Rex setting, run `just rex-settings-save` and commit the file. It saves only the settings that the file already lists, and it names any other new Rex setting so that you can add it.
 
-6. Set up GitHub over SSH. When `gh auth login` asks, upload the new key:
+6. Set up GitHub over SSH. When `gh auth login` asks, upload the new key. Then install the agent skills:
 
    ```bash
    ssh-keygen -t ed25519
    gh auth login --git-protocol ssh
    git remote set-url origin git@github.com:polo871209/dotfiles.git
-   ```
-
-7. Install the agent skills:
-
-   ```bash
    just restore-skill
    ```
 
-8. Add the TypeSafe API key to the login keychain:
+7. Add the TypeSafe API key to the login keychain:
 
    ```bash
    security add-generic-password -a "$USER" -s typesafe-api-key -U -w

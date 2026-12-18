@@ -54,7 +54,7 @@ Before you change pi-native behavior, read the relevant docs in the installed `@
 
 ### Outside pi
 
-- **`caffeinate.ts`** — keeps the Mac awake while the agent works, for at most 100 minutes per run.
+- **`caffeinate/`** — keeps the Mac awake while the agent works and Wi-Fi is connected, even with the lid closed, for at most 100 minutes per run.
 - **`posthog.ts`** — sends model, token, cost, and latency metrics, plus which tools were offered and how each call was used and what it cost, to PostHog when `posthog.json` holds a token. It never sends prompts, outputs, or free-text tool arguments.
 - **`rex-bridge.ts`** — sends Nvim selections or diagnostics from the same Rex session to pi, and tells Nvim which file pi edited last.
 
