@@ -30,7 +30,7 @@ Before you change pi-native behavior, read the relevant docs in the installed `@
 - **`github-pr.ts`** — fetches a PR's metadata, failing checks, review bodies and threads, or diff, and once the comments are fixed locally, closes the items the agent names plus the outdated threads and settled summaries a review classifier finds, and returns anything new, changed, or still open.
 - **`subagent/`** — delegates external research, read-only repo recon, or parallel review to an isolated agent. It runs in the foreground or background, returns compact structured results, shows each run's live status in pi without Rex status or notifications, delivers background results as a message, and adds each run's token cost to the session totals.
 - **`quiet-bash.ts`** — sends large `bash` output to a log, except output from commands that read files, diffs, or search hits, and the agent gets its start, its end, and the log path.
-- **`ask/`** — structured choices when a request needs clarification, with the answers shown in the transcript in the same style as user messages.
+- **`ask/`** — structured choices when a request needs clarification, under the agent's report of what it found, with the answers shown in the transcript in the same style as user messages.
 - **`browser/`** — on `/browser`, offers a background browser-use agent on your Helium profile that finishes web tasks such as searches, forms, and data extraction, for one session or, with `/browser repo`, as the default for a repository and all its worktrees, and shows `browser:` in the footer while it is on.
 
 ### Cleaner context
@@ -46,7 +46,7 @@ Before you change pi-native behavior, read the relevant docs in the installed `@
 - **`yeet.ts`** — validates, writes Conventional Commits, and pushes current changes in the background while you keep typing.
 - **`worktree.ts`** — only in a repo set up by the `clone` shell function, on `/wt`, a task on an existing branch, or a request for a new branch, continues the session on a copy in a branch's folder, starts an independent agent in a new worktree and background tab, gives new worktrees the repository's MCP servers and the default branch's mise trust, lists worktrees and whether each remote branch is deleted, and on `/wt done` only, deletes a branch with its folder, discarding uncommitted changes. When pi exits, the shell that started it moves to the session's last folder.
 - **`fork-window.ts`** — on `/fork` or `/clone` in Rex, continues the conversation in a new Rex window right after this one, while this pane keeps the original.
-- **`runbook/`** — shows commands the user must run as steps they can run in pi and answer prompts for, paste into a Rex terminal block, or copy. It hands failed output back to the agent for a fix in place, and reports on the next turn which steps ran and how they ended.
+- **`runbook/`** — shows commands the user must run, under the agent's report of what they do and why, as steps they can run in pi and answer prompts for, paste into a Rex terminal block, or copy. It hands failed output back to the agent for a fix in place, and reports on the next turn which steps ran and how they ended.
 - **`copy.ts`** — copies a code block from the last response or the whole session transcript, from a command, a shortcut, or a link under each code block.
 - **`hex.ts`** — on `/hex` with an optional hint, teaches Hex dictation the names it misheard in recent dictations, in the background and outside the agent's context.
 - **`usage.ts`** — reports Claude Pro/Max usage and quota reset times.

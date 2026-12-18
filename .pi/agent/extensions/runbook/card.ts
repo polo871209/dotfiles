@@ -1,7 +1,13 @@
-import { highlightCode, type Theme, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import {
+  getMarkdownTheme,
+  highlightCode,
+  type Theme,
+  type ThemeColor,
+} from "@earendil-works/pi-coding-agent";
 import {
   type Component,
   hyperlink,
+  Markdown,
   truncateToWidth,
   type TuiMouseEvent,
   type TuiMouseEventResult,
@@ -122,6 +128,7 @@ const spread = (left: string, right: string, width: number): string => {
 };
 
 export class StepsCard implements Component {
+  private readonly report = new Markdown("", 1, 0, getMarkdownTheme());
   private steps: Step[] = [];
   private ready = false;
   private theme: Theme | undefined;
@@ -132,7 +139,14 @@ export class StepsCard implements Component {
 
   constructor(private readonly host: CardHost) {}
 
-  update(steps: Step[], ready: boolean, theme: Theme, requestRender: () => void): void {
+  update(
+    report: string,
+    steps: Step[],
+    ready: boolean,
+    theme: Theme,
+    requestRender: () => void,
+  ): void {
+    this.report.setText(report);
     this.steps = steps;
     this.ready = ready;
     this.theme = theme;
@@ -158,6 +172,9 @@ export class StepsCard implements Component {
         ),
       ),
     );
+    const report = this.report.render(width);
+
+    if (report.length > 0) lines.push("", ...report);
 
     steps.forEach((step, i) => {
       const selected = this.host.selected() === step.key;

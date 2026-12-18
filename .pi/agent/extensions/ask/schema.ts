@@ -103,6 +103,10 @@ const QuestionSchema = Type.Object({
 });
 
 export const QuestionParamsSchema = Type.Object({
+  report: Type.String({
+    description:
+      "Markdown shown above the questions: the answer to the user's question, then what you found and what the decision changes.",
+  }),
   questions: Type.Array(QuestionSchema, {
     minItems: 1,
     maxItems: MAX_QUESTIONS,

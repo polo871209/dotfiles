@@ -41,12 +41,19 @@ const RunbookStep = Type.Object({
 });
 
 const RunbookParams = Type.Object({
+  report: Type.String({
+    description:
+      "Markdown shown above the steps: the answer to the user's question, then what the steps do and why the user must run them.",
+  }),
   steps: Type.Array(RunbookStep, { minItems: 1 }),
 });
 
-const StreamedParams = Type.Object({
-  steps: Type.Optional(Type.Array(Type.Partial(RunbookStep))),
-});
+const StreamedParams = Type.Partial(
+  Type.Object({
+    report: Type.String(),
+    steps: Type.Array(Type.Partial(RunbookStep)),
+  }),
+);
 
 const ReportedIds = Type.Object({ reported: Type.Array(Type.String()) });
 
@@ -460,7 +467,7 @@ export default function (pi: ExtensionAPI) {
     name: TOOL,
     label: "Runbook",
     description:
-      "Hand shell commands to the user to run themselves, such as production writes or commands that need their credentials. The user can hand a failed step's output back to you. Before the call, answer the user's question first, then explain in a few sentences what the steps do and why they are needed. Call it as the last action of the turn. One step is one unit the user runs at once. To fix a step the user handed back, show only the fixed step, and it takes the failed step's place in the same runbook.",
+      "Hand shell commands to the user to run themselves, such as production writes or commands that need their credentials. The user can hand a failed step's output back to you. Call it as the last action of the turn. One step is one unit the user runs at once. To fix a step the user handed back, show only the fixed step, and it takes the failed step's place in the same runbook.",
     parameters: RunbookParams,
     exposure: "model-only",
     renderShell: "self",
@@ -507,6 +514,7 @@ export default function (pi: ExtensionAPI) {
 
       invalidators.set(context.toolCallId, context.invalidate);
       card.update(
+        args.report ?? "",
         cardSteps(context.toolCallId, ownSteps(context.toolCallId, args)),
         context.argsComplete || context.executionStarted || merged.has(context.toolCallId),
         theme,

@@ -1,6 +1,6 @@
 // Native port of @juicesharp/rpiv-ask-user-question.
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { type ExtensionAPI, getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Value } from "typebox/value";
 import {
   buildQuestionnaireResponse,
@@ -21,7 +21,16 @@ const renderQuestions = (params: Partial<QuestionParams>, theme: Theme, pad: num
       : [],
   );
 
-  return new Text(lines.join("\n") || theme.fg("accent", theme.bold("?")), pad, 0);
+  const card = new Container();
+
+  if (params.report) {
+    card.addChild(new Markdown(params.report, pad, 0, getMarkdownTheme()));
+    card.addChild(new Spacer(1));
+  }
+
+  card.addChild(new Text(lines.join("\n") || theme.fg("accent", theme.bold("?")), pad, 0));
+
+  return card;
 };
 
 const renderAnswers = (
@@ -51,7 +60,7 @@ function registerAskUserQuestionTool(pi: ExtensionAPI): void {
     name: "ask_user_question",
     label: "Ask User Question",
     description:
-      "Ask an interactive user to choose when a request needs a decision among multiple valid readings or directions. Not for answering the user's question, or when tools can determine the facts. Before the call, answer the user's question first, then explain in a few sentences what you found and what the decision changes.",
+      "Ask an interactive user to choose when a request needs a decision among multiple valid readings or directions. Not for answering the user's question, or when tools can determine the facts.",
     parameters: QuestionParamsSchema,
     outputSchema: QuestionnaireResultSchema,
     exposure: "model-only",
