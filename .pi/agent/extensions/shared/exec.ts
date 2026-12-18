@@ -12,12 +12,14 @@ export function run(
   signal?: AbortSignal,
   cwd?: string,
   timeoutMs: number = 120_000,
+  env?: NodeJS.ProcessEnv,
 ): Promise<ExecResult> {
   const timeout = AbortSignal.timeout(timeoutMs);
 
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
       cwd,
+      env,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       stdio: ["ignore", "pipe", "pipe"],
     });

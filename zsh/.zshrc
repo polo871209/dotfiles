@@ -156,7 +156,8 @@ wt() {
     "")
       local list
       list=$(git wt) || return
-      dir=$(print -r -- $list | fzf --delimiter '\t' --with-nth 1 --prompt 'worktree> ') && cd ${dir#*$'\t'}
+      dir=$(print -r -- $list | awk -F '\t' -v OFS='\t' '$1 == "" { $1 = "(detached) " $2 } 1' |
+        fzf --delimiter '\t' --with-nth 1 --accept-nth 2 --prompt 'worktree> ') && cd $dir
       ;;
     done)
       dir=$(git wt "$@") || return

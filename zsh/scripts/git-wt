@@ -19,6 +19,7 @@ until [[ -d $root/.bare ]]; do
   root=${root%/*}
   root=${root:-/}
 done
+secrets=$root/.secrets
 
 lazygit_link=$root/.bare/lazygit.yml
 if [[ ! -e $lazygit_link && ! -L $lazygit_link ]]; then
@@ -41,6 +42,8 @@ while IFS= read -r line; do
       ;;
   esac
 done < <(git -C "$root" worktree list --porcelain)
+
+here=$(git rev-parse --show-toplevel 2>/dev/null)
 
 default=
 load_default() {
@@ -69,27 +72,67 @@ branch_in() {
   done
 }
 
+is_folder() {
+  local f
+  for f in "${folders[@]}"; do
+    [[ $f == "$1" ]] && return 0
+  done
+  return 1
+}
+
 has_branch() {
   git -C "$root" show-ref --verify --quiet "refs/heads/$1"
 }
 
-copy_local_config() {
-  local from=$1 to=$2 path name list names=() ignored=()
+config=()
+list_local_config() {
+  local path names=()
+  config=()
   shopt -s nullglob
-  for path in "$from"/{.env,.env.*,mise.toml,mise.*.toml,.mise.toml,.mise.*.toml}; do
+  for path in "$1"/{.env,.env.*,mise.toml,mise.*.toml,.mise.toml,.mise.*.toml}; do
     [[ -f $path ]] && names+=("${path##*/}")
   done
   shopt -u nullglob
   ((${#names[@]})) || return 0
-  while IFS= read -r name; do
-    ignored+=("$name")
-  done < <(git -C "$from" check-ignore -- "${names[@]}")
-  ((${#ignored[@]})) || return 0
-  for name in "${ignored[@]}"; do
+  while IFS= read -r path; do
+    config+=("$path")
+  done < <(git -C "$1" check-ignore -- "${names[@]}")
+}
+
+joined() {
+  local list
+  printf -v list ', %s' "$@"
+  printf '%s' "${list:2}"
+}
+
+copy_local_config() {
+  local from=$1 to=$2 name
+  list_local_config "$from"
+  ((${#config[@]})) || return 0
+  for name in "${config[@]}"; do
     cp "$from/$name" "$to/" || return
   done
-  printf -v list ', %s' "${ignored[@]}"
-  note "Copied ${list:2} from the default-branch worktree."
+  note "Copied $(joined "${config[@]}") from $from."
+}
+
+save_local_config() {
+  local from=$1 home=$2 to=$secrets/${1#"$root"/} name saved=()
+  list_local_config "$from"
+  for name in "${config[@]}"; do
+    cmp -s "$from/$name" "$home/$name" && continue
+    mkdir -p "$to" && cp "$from/$name" "$to/" || return
+    saved+=("$name")
+  done
+  ((${#saved[@]})) && note "Saved $(joined "${saved[@]}") to $to, because they differ from $home."
+}
+
+restore_local_config() {
+  local from=$secrets/${1#"$root"/} to=$1 dir
+  [[ -d $from ]] || return 0
+  cp -R "$from"/. "$to/" && rm -rf "$from" || return
+  dir=${from%/*}
+  while [[ $dir == "$secrets"* ]] && rmdir "$dir" 2>/dev/null; do dir=${dir%/*}; done
+  note "Restored the local configuration that the folder had when it was deleted."
 }
 
 link_mcp() {
@@ -105,14 +148,62 @@ inherit_mise_trust() {
   command -v mise >/dev/null || return 0
   shown=$(cd "$from" && pwd -P) || return 0
   [[ $shown == "$HOME"/* ]] && shown="~${shown#"$HOME"}"
-  mise -C "$from" trust --show 2>/dev/null | grep -qxF "$shown: trusted" || return 0
+  grep -qxF "$shown: trusted" < <(mise -C "$from" trust --show 2>/dev/null) || return 0
   mise trust "$to" >/dev/null 2>&1 &&
-    note "Trusted its mise configuration, as in the default-branch worktree."
+    note "Trusted its mise configuration, as in $from."
+}
+
+# Pi's folder name for the sessions of a working directory.
+sessions_of() {
+  local name=${1#/}
+  name=${name//\//-}
+  printf '%s/.pi/agent/sessions/--%s--' "$HOME" "${name//:/-}"
+}
+
+# Pi sets PI_SESSION_FILE to its current session in the commands that it runs.
+copy_session() {
+  local from=$1 to=$2 source cwd id now dir
+  command -v jq >/dev/null || return 0
+  if [[ -n ${PI_SESSION_FILE+set} ]]; then
+    [[ -f $PI_SESSION_FILE ]] || return 0
+    cwd=$(head -n 1 "$PI_SESSION_FILE" | jq -r '.cwd // empty')
+    [[ $cwd == "$from" || $cwd == "$from"/* ]] && source=$PI_SESSION_FILE
+  fi
+  if [[ -z $source ]]; then
+    # shellcheck disable=SC2012 # session file names hold no newlines
+    source=$(ls -t "$(sessions_of "$from")"/*.jsonl 2>/dev/null | head -n 1)
+  fi
+  [[ -n $source ]] || return 0
+  id=$(uuidgen | tr '[:upper:]' '[:lower:]')
+  now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
+  dir=$(sessions_of "$to")
+  mkdir -p "$dir" && {
+    head -n 1 "$source" | jq -c --arg id "$id" --arg now "$now" --arg cwd "$to" --arg parent "$source" \
+      '.id = $id | .timestamp = $now | .cwd = $cwd | .parentSession = $parent'
+    tail -n +2 "$source"
+  } >"$dir/${now//[:.]/-}_$id.jsonl" || return
+  note "Copied the pi session of $from to $to."
+}
+
+close_tab() {
+  local window own
+  [[ -n $REX_BLOCK ]] && command -v rex >/dev/null && command -v jq >/dev/null || return 0
+  while IFS=$'\t' read -r window own; do
+    if [[ $own == true ]]; then
+      rex window rename -s "$REX_BLOCK" "$window" "" >/dev/null
+    else
+      rex window close -s "$REX_BLOCK" "$window" >/dev/null && note "Closed the Rex tab of $1."
+    fi
+  done < <(
+    rex window ls --json -s "$REX_BLOCK" 2>/dev/null |
+      jq -r --arg label "$1" --arg block "$REX_BLOCK" \
+        '.windows[] | select(.label == $label) | [.window_id, any(.layers[].blocks[]; .block_id == $block)] | @tsv'
+  )
 }
 
 opened=
 open_folder() {
-  local branch=$1 base=$2 dir=$root/$1 remote ref
+  local branch=$1 base=$2 dir=$root/$1 remote ref source
   if folder_of "$branch"; then
     opened=$found
     return
@@ -132,18 +223,25 @@ open_folder() {
     fi
   fi || exit 1
   note "Created worktree $dir on branch $branch."
-  if folder_of "$default"; then
-    copy_local_config "$found" "$dir"
-    inherit_mise_trust "$found" "$dir"
+  if [[ -n $here ]] && is_folder "$here"; then
+    source=$here
+  elif folder_of "$default"; then
+    source=$found
   fi
+  if [[ -n $source ]]; then
+    copy_local_config "$source" "$dir"
+    inherit_mise_trust "$source" "$dir"
+  fi
+  restore_local_config "$dir"
   link_mcp "$dir"
   opened=$dir
 }
 
 finish() {
-  local target=$1 folder branch real f dir sha
+  local target=$1 folder branch real dir sha
   if [[ -z $target ]]; then
-    folder=$(git rev-parse --show-toplevel 2>/dev/null) || die "$PWD is not in a branch folder."
+    [[ -n $here ]] || die "$PWD is not in a branch folder."
+    folder=$here
     branch_in "$folder"
     branch=$found
   elif folder_of "$target"; then
@@ -153,17 +251,18 @@ finish() {
     branch=$target
   else
     real=$(cd "$target" 2>/dev/null && pwd -P) || die "No folder or local branch is named $target."
-    for f in "${folders[@]}"; do
-      [[ $f == "$real" ]] && folder=$f
-    done
-    [[ -n $folder ]] || die "No folder or local branch is named $target."
+    is_folder "$real" || die "No folder or local branch is named $target."
+    folder=$real
     branch_in "$folder"
     branch=$found
   fi
   load_default
   [[ $branch == "$default" ]] && die "$branch is the default branch, and it stays."
   open_folder "$default" ""
+  [[ -n $branch ]] && close_tab "$branch"
   if [[ -n $folder ]]; then
+    copy_session "$folder" "$opened"
+    save_local_config "$folder" "$opened"
     git -C "$root" worktree remove --force "$folder" || exit 1
     dir=${folder%/*}
     while [[ $dir == "$root"/* ]] && rmdir "$dir" 2>/dev/null; do dir=${dir%/*}; done
@@ -178,8 +277,11 @@ finish() {
 
 case $1 in
   "")
-    for i in "${!branches[@]}"; do
-      printf '%s\t%s\n' "${branches[i]}" "${branch_folders[i]}"
+    default=$(git -C "$root" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
+    default=${default#origin/}
+    for f in "${folders[@]}"; do
+      branch_in "$f"
+      printf '%s\t%s\t%s\n' "$found" "$f" "$([[ -n $found && $found == "$default" ]] && echo default)"
     done
     ;;
   done)

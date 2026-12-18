@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import {
   SessionManager,
@@ -21,10 +21,13 @@ interface Worktree {
   branch?: string;
 }
 
+interface ListedWorktree extends Worktree {
+  home: boolean;
+}
+
 interface Repo {
   root: string;
-  defaultBranch: string;
-  worktrees: Worktree[];
+  worktrees: ListedWorktree[];
 }
 
 interface EnsuredWorktree {
@@ -36,12 +39,6 @@ interface EnsuredWorktree {
 interface PendingMove {
   commandArgs: string;
   continuation: string;
-}
-
-interface LinkedWorktree {
-  home: string;
-  path: string;
-  branch?: string;
 }
 
 type WorktreeInfo = {
@@ -87,14 +84,6 @@ interface Tab {
   block_id: string;
 }
 
-async function git(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
-  const r = await run("git", args, signal, cwd, 60_000);
-
-  if (r.code !== 0) throw new Error(`git ${args.join(" ")}: ${(r.stderr || r.stdout).trim()}`);
-
-  return r.stdout.trim();
-}
-
 function bareRoot(cwd: string): string | undefined {
   if (!existsSync(cwd)) return undefined;
 
@@ -105,57 +94,41 @@ function bareRoot(cwd: string): string | undefined {
   }
 }
 
-async function listWorktrees(root: string, signal?: AbortSignal): Promise<Worktree[]> {
-  const out = await git(root, ["worktree", "list", "--porcelain"], signal);
-
-  return out
-    .split("\n\n")
-    .map((block) => block.split("\n"))
-    .filter((lines) => !lines.includes("bare"))
-    .map((lines) => {
-      const path = lines.find((l) => l.startsWith("worktree "))!.slice(9);
-      const ref = lines.find((l) => l.startsWith("branch "))?.slice(7);
-
-      return { path, branch: ref?.replace(/^refs\/heads\//, "") };
-    });
-}
-
-async function openRepo(cwd: string, signal?: AbortSignal): Promise<Repo> {
-  const root = bareRoot(cwd);
-
-  if (!root)
-    throw new Error(
-      `${cwd} is not in a repo with one folder per branch. Clone the repo with \`clone <url>\` first.`,
-    );
-
-  const head = await git(
-    root,
-    ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    signal,
-  ).catch(() => {
-    throw new Error(
-      `origin/HEAD is not set. Run \`git remote set-head origin --auto\` in ${root}.`,
-    );
-  });
-
-  return {
-    root,
-    defaultBranch: head.replace(/^origin\//, ""),
-    worktrees: await listWorktrees(root, signal),
-  };
-}
-
 async function gitWt(
   cwd: string,
   args: string[],
   signal?: AbortSignal,
+  carriedSession?: string,
 ): Promise<{ out: string; report: string }> {
-  const r = await run("git", ["wt", ...args], signal, cwd, 60_000);
+  const env = { ...process.env };
+  delete env.PI_SESSION_FILE;
+
+  if (carriedSession !== undefined) env.PI_SESSION_FILE = carriedSession;
+  const r = await run("git", ["wt", ...args], signal, cwd, 60_000, env);
   const report = r.stderr.trim().replace(/\n/g, " ");
 
   if (r.code !== 0) throw new Error(report || `git wt ${args.join(" ")} failed`);
 
-  return { out: r.stdout.trim(), report };
+  return { out: r.stdout.replace(/\n+$/, ""), report };
+}
+
+async function openRepo(cwd: string, signal?: AbortSignal): Promise<Repo> {
+  const { out } = await gitWt(cwd, [], signal);
+  const root = bareRoot(cwd);
+
+  if (!root) throw new Error(`git wt found a repo above ${cwd}, but ${BARE_DIR} is gone.`);
+
+  return {
+    root,
+    worktrees: out
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [branch, path, mark] = line.split("\t");
+
+        return { path, branch: branch || undefined, home: mark === "default" };
+      }),
+  };
 }
 
 async function ensureWorktree(
@@ -179,24 +152,19 @@ async function currentWorktree(cwd: string, signal?: AbortSignal): Promise<strin
   return r.code === 0 ? r.stdout.trim() : undefined;
 }
 
-async function finishableWorktree(cwd: string, signal?: AbortSignal): Promise<LinkedWorktree> {
+async function finishableWorktree(cwd: string, signal?: AbortSignal): Promise<Worktree> {
   const repo = await openRepo(cwd, signal);
   const path = await currentWorktree(cwd, signal);
+  const linked = repo.worktrees.find((w) => w.path === path);
 
-  if (!path) throw new Error(`This session is in ${cwd}, which is not a branch folder.`);
-  const branch = repo.worktrees.find((w) => w.path === path)?.branch;
+  if (!linked) throw new Error(`This session is in ${cwd}, which is not a branch folder.`);
 
-  if (branch === repo.defaultBranch)
+  if (linked.home)
     throw new Error(
-      `This session is in the worktree of the default branch ${repo.defaultBranch}, which stays.`,
+      `This session is in the worktree of the default branch ${linked.branch}, which stays.`,
     );
-  const home = await ensureWorktree(cwd, repo.defaultBranch, undefined, signal);
 
-  return { home: home.path, path, branch };
-}
-
-async function removeWorktree(cwd: string, target: string, signal?: AbortSignal): Promise<string> {
-  return (await gitWt(cwd, ["done", target], signal)).report;
+  return linked;
 }
 
 async function removeOtherWorktree(
@@ -215,24 +183,7 @@ async function removeOtherWorktree(
   if (here && folder === here)
     throw new Error("This session is in that folder. Use `done` without a branch.");
 
-  return removeWorktree(cwd, target, signal);
-}
-
-async function closeTab(branch: string, signal?: AbortSignal): Promise<string> {
-  const session = process.env.REX_BLOCK;
-
-  if (!session) return "";
-
-  try {
-    const tab = tabOf(await rexWindows(session, signal), branch);
-
-    if (!tab) return "";
-    await rex(["window", "close", "-s", session, tab.window_id], signal);
-
-    return " Closed its Rex tab.";
-  } catch {
-    return " Could not close its Rex tab.";
-  }
+  return (await gitWt(cwd, ["done", target], signal)).report;
 }
 
 async function rex(args: string[], signal?: AbortSignal): Promise<string> {
@@ -291,19 +242,6 @@ async function openTab(
   return { window_id: created.window_id, block_id: created.block_ids[0] };
 }
 
-async function clearTabLabel(branch: string): Promise<void> {
-  const { REX_BLOCK } = process.env;
-
-  if (!REX_BLOCK) return;
-
-  const window = (await rexWindows(REX_BLOCK)).find((w) =>
-    w.layers.some((l) => l.blocks.some((b) => b.block_id === REX_BLOCK)),
-  );
-
-  if (window?.label === branch)
-    await rex(["window", "rename", "-s", REX_BLOCK, window.window_id, ""]);
-}
-
 async function goneBranches(root: string, signal?: AbortSignal): Promise<Set<string>> {
   await run("git", ["fetch", "--prune", "--quiet", "origin"], signal, root, 20_000);
 
@@ -335,7 +273,7 @@ async function describeWorktrees(repo: Repo, signal?: AbortSignal): Promise<Work
       const counts = w.branch
         ? await run(
             "git",
-            ["rev-list", "--left-right", "--count", `origin/${repo.defaultBranch}...${w.branch}`],
+            ["rev-list", "--left-right", "--count", `origin/HEAD...${w.branch}`],
             signal,
             repo.root,
           )
@@ -349,7 +287,7 @@ async function describeWorktrees(repo: Repo, signal?: AbortSignal): Promise<Work
       return {
         branch: w.branch ?? null,
         path: w.path,
-        home: w.branch === repo.defaultBranch,
+        home: w.home,
         changes: status.code === 0 ? status.stdout.split("\n").filter(Boolean).length : null,
         ahead: ahead ?? null,
         behind: behind ?? null,
@@ -389,6 +327,7 @@ function writeEmptySession(cwd: string): string {
   const file = session.getSessionFile();
 
   if (!file) throw new Error("pi created no session file");
+  mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(session.getHeader())}\n`, {
     flag: "wx",
   });
@@ -463,15 +402,25 @@ async function finishWorktree(
   await waitForAgent(ctx, showRunning);
   showRunning("checking this worktree");
   const linked = await finishableWorktree(ctx.cwd);
-  showRunning(`copying the session to ${linked.home}`);
-  const sessionFile = cloneSession(ctx, linked.home);
   showRunning(`removing ${linked.path}${linked.branch ? ` and branch ${linked.branch}` : ""}`);
-  const removed = await removeWorktree(linked.home, linked.path);
+  const source = ctx.sessionManager.getSessionFile();
 
-  if (linked.branch) await clearTabLabel(linked.branch).catch(() => {});
-  showRunning(`moving the session to ${linked.home}`);
+  const { out: home, report } = await gitWt(
+    ctx.cwd,
+    ["done", linked.path],
+    undefined,
+    source ?? "",
+  );
 
-  return switchToSession(ctx, sessionFile, `${removed} Session cloned to ${linked.home}`);
+  showRunning(`moving the session to ${home}`);
+
+  const copies = source
+    ? (await SessionManager.list(home)).filter((s) => s.parentSessionPath === source)
+    : [];
+
+  const copy = copies.sort((a, b) => b.modified.getTime() - a.modified.getTime())[0];
+
+  return switchToSession(ctx, copy?.path ?? writeEmptySession(home), report);
 }
 
 async function pickWorktree(ctx: ExtensionCommandContext): Promise<Worktree | undefined> {
@@ -638,7 +587,7 @@ export default function (pi: ExtensionAPI) {
         if (first === "done") {
           showRunning(`removing branch ${second} and its folder`);
           const removed = await removeOtherWorktree(ctx.cwd, second);
-          ctx.ui.notify(`${removed}${await closeTab(second)}`);
+          ctx.ui.notify(removed);
 
           return;
         }
@@ -758,7 +707,7 @@ export default function (pi: ExtensionAPI) {
           );
         const repo = await openRepo(ctx.cwd, signal);
 
-        if (branch === repo.defaultBranch)
+        if (repo.worktrees.some((w) => w.home && w.branch === branch))
           throw new Error(`Branch ${branch} is the default branch. Spawn on another branch.`);
         const wt = await ensureWorktree(ctx.cwd, branch, base, signal);
 
