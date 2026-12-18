@@ -1897,8 +1897,8 @@
     "Workspace.terminalCursorBlinkIntervalMilliseconds": 500,
     "Workspace.terminalCursorBlinkUsesCustomInterval": false,
     "Workspace.terminalCursorStyle": "block",
-    "Workspace.terminalFallbackFontNames": [],
-    "Workspace.terminalFontName": "OpenMono Nerd",
+    "Workspace.terminalFallbackFontNames": ["OpenMono Nerd"],
+    "Workspace.terminalFontName": "Iosevka Term Extended",
     "Workspace.terminalFontPointSize": 16.0,
     "Workspace.terminalFontSmoothing": false,
     "Workspace.terminalImproveTextContrast": true,
@@ -1915,8 +1915,6 @@
     "rex.server.block-plugin-reload-enabled": false,
     "rex.server.run-mode": "bundled",
     "rex.server.tailnet-enabled": false,
-    "rex.server.web-client-origin-patterns": [
-      "https://rex.superlogical.com"
-    ]
+    "rex.server.web-client-origin-patterns": ["https://rex.superlogical.com"]
   }
 }
